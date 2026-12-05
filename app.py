@@ -194,7 +194,7 @@ def fetch_finmind_rest(dataset, stock_id_param, start_date=""):
     return pd.DataFrame()
 
 def yf_fetch_clean(ticker_id, **kwargs):
-for suffix in (".TW", ".TWO"):
+    for suffix in (".TW", ".TWO"):
 try:
 df = yf.download(f"{ticker_id}{suffix}", progress=False, **kwargs)
 if df is not None and not df.empty:
