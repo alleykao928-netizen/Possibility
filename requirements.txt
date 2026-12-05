@@ -4,8 +4,4 @@ pandas
 numpy
 scikit-learn
 plotly
-FinMind
 requests
-beautifulsoup4
-lxml
-urllib3
