@@ -15,6 +15,28 @@ urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
 st.set_page_config(page_title="台股樹精靈 AI 短線與八大產業鏈戰情室", layout="wide")
 st.markdown('<meta name="google" content="notranslate">', unsafe_allow_html=True)
 
+TZ_TW = datetime.timezone(datetime.timedelta(hours=8))
+
+def now_tw():
+    return datetime.datetime.now(TZ_TW)
+
+STOCK_NAME_FALLBACK = {
+    "2330": "台積電", "2317": "鴻海", "2454": "聯發科", "2382": "廣達", "3231": "緯創",
+    "6669": "緯穎", "3017": "奇鋐", "3324": "雙鴻", "2383": "台光電", "3533": "嘉澤",
+    "3583": "辛耘", "6187": "萬潤", "6488": "環球晶", "1560": "中砂", "2303": "聯電",
+    "3711": "日月光投控", "3034": "聯詠", "2449": "京元電子", "3443": "創意", "3035": "智原",
+    "3661": "世芯-KY", "2379": "瑞昱", "6239": "力成", "2344": "華邦電", "2356": "英業達",
+    "2357": "華碩", "1519": "華城", "1513": "中興電", "1503": "士電", "1504": "東元",
+    "1609": "大亞", "1605": "華新", "9958": "世紀鋼", "6806": "森崴能源", "2308": "台達電",
+    "2603": "長榮", "2609": "陽明", "2615": "萬海", "2606": "裕民", "2637": "慧洋-KY",
+    "2618": "長榮航", "2610": "華航", "2208": "台船", "2636": "台驊投控", "5608": "四維航",
+    "2881": "富邦金", "2882": "國泰金", "2891": "中信金", "2886": "兆豐金", "2892": "第一金",
+    "5880": "合庫金", "2884": "玉山金", "2885": "元大金", "2883": "凱基金", "6446": "藥華藥",
+    "6472": "保瑞", "1795": "美時", "4743": "合一", "1760": "寶齡富錦", "4128": "中天",
+    "3665": "貿聯-KY", "2355": "敬鵬", "3552": "同致", "1536": "和大", "1319": "東陽",
+    "2201": "裕隆", "2207": "和泰車", "2206": "三陽工業", "0050": "元大台灣50",
+}
+
 INDUSTRY_CHAINS = [
     {
         "name": "晶圓代工與先進製程產業鏈", "kw": "半導體 晶圓代工 CoWoS 台灣",
@@ -139,9 +161,10 @@ def fetch_twse_realtime(tickers):
             curr = float(z) if (z != "-" and float(z) > 0) else (bp[0] if bp else y)
             raw_d = info.get("d", "")
             vol = int(info["v"]) if info.get("v") not in ["-", None, ""] else 0
+            nm = info.get("n") or STOCK_NAME_FALLBACK.get(c, c)
             res_map[c] = {
-                "code": c, "name": info.get("n", c), "time": info.get("t", "--:--:--"),
-                "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else datetime.date.today().strftime("%Y-%m-%d"),
+                "code": c, "name": nm, "time": info.get("t", "--:--:--"),
+                "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else now_tw().strftime("%Y-%m-%d"),
                 "open": float(info["o"]) if info.get("o") not in ["-", None, ""] else curr,
                 "high": float(info["h"]) if info.get("h") not in ["-", None, ""] else curr,
                 "low": float(info["l"]) if info.get("l") not in ["-", None, ""] else curr,
@@ -182,22 +205,31 @@ def get_5m_data(ticker_id):
 
 @st.cache_data(ttl=900)
 def get_daily_chips(ticker_id):
-    end = datetime.date.today() + datetime.timedelta(days=1)
+    end = now_tw().date() + datetime.timedelta(days=1)
     start = end - datetime.timedelta(days=730)
     s_str = start.strftime("%Y-%m-%d")
     df = yf_clean(ticker_id, start=start, end=end)
     if df is None:
         return None
     df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
+
     inst = fetch_finmind("TaiwanStockInstitutionalInvestorsBuySell", ticker_id, s_str)
-    if not inst.empty:
-        inst["net"] = inst["buy"] - inst["sell"]
-        df = pd.merge(df, inst.pivot_table(index="date", columns="name", values="net", aggfunc="sum").fillna(0).reset_index(), left_on="Date", right_on="date", how="left").fillna(0)
+    if not inst.empty and "name" in inst.columns:
+        inst["net"] = pd.to_numeric(inst["buy"], errors="coerce").fillna(0) - pd.to_numeric(inst["sell"], errors="coerce").fillna(0)
+        piv = inst.pivot_table(index="date", columns="name", values="net", aggfunc="sum").fillna(0)
+        f_cols = [c for c in piv.columns if "Foreign" in str(c) or "外資" in str(c)]
+        t_cols = [c for c in piv.columns if "Investment_Trust" in str(c) or "投信" in str(c)]
+        piv_clean = pd.DataFrame({"date": piv.index})
+        piv_clean["Foreign_Investor"] = piv[f_cols].sum(axis=1).values if f_cols else 0
+        piv_clean["Investment_Trust"] = piv[t_cols].sum(axis=1).values if t_cols else 0
+        df = pd.merge(df, piv_clean, left_on="Date", right_on="date", how="left").fillna(0)
+
     mg = fetch_finmind("TaiwanStockMarginPurchaseShortSale", ticker_id, s_str)
-    if not mg.empty:
-        mg["Margin_Diff"] = mg["MarginPurchaseTodayBalance"] - mg["MarginPurchaseYesterdayBalance"]
-        mg["Short_Diff"] = mg["ShortSaleTodayBalance"] - mg["ShortSaleYesterdayBalance"]
+    if not mg.empty and "MarginPurchaseTodayBalance" in mg.columns:
+        mg["Margin_Diff"] = pd.to_numeric(mg["MarginPurchaseTodayBalance"], errors="coerce").fillna(0) - pd.to_numeric(mg["MarginPurchaseYesterdayBalance"], errors="coerce").fillna(0)
+        mg["Short_Diff"] = pd.to_numeric(mg["ShortSaleTodayBalance"], errors="coerce").fillna(0) - pd.to_numeric(mg["ShortSaleYesterdayBalance"], errors="coerce").fillna(0)
         df = pd.merge(df, mg[["date", "Margin_Diff", "Short_Diff"]], left_on="Date", right_on="date", how="left").fillna(0)
+
     for col in ["Foreign_Investor", "Investment_Trust", "Margin_Diff", "Short_Diff"]:
         df[col] = df[col] if col in df.columns else 0
     return df
@@ -214,13 +246,13 @@ def run_rf(df, feats, target, lat_df, mask):
     }
 
 def parse_rss(q_str):
-    items, tz = [], datetime.timezone(datetime.timedelta(hours=8))
+    items = []
     try:
         root = ET.fromstring(requests.get(f"https://google.com{urllib.parse.quote(q_str)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant", timeout=6).content)
         for it in root.findall(".//item"):
             raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
             try:
-                dt = parsedate_to_datetime(raw_t).astimezone(tz)
+                dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
                 ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
             except Exception:
                 ts, tf = 0, raw_t
@@ -232,11 +264,12 @@ def parse_rss(q_str):
 
 @st.cache_data(ttl=1200)
 def get_meta_news(ticker_id):
-    info = {"industry": "電子/傳產", "type": "台股", "name": ticker_id}
+    fallback_nm = STOCK_NAME_FALLBACK.get(ticker_id, ticker_id)
+    info = {"industry": "台股上市櫃", "type": "台股", "name": fallback_nm}
     df_i = fetch_finmind("TaiwanStockInfo", ticker_id)
     if not df_i.empty:
         r = df_i.iloc[0]
-        info = {"industry": r.get("industry_category", "未知"), "type": r.get("type", "台股"), "name": r.get("stock_name", ticker_id)}
+        info = {"industry": r.get("industry_category", "台股上市櫃"), "type": r.get("type", "台股"), "name": r.get("stock_name") or fallback_nm}
     df_d = fetch_finmind("TaiwanStockDividend", ticker_id)
     if not df_d.empty and "date" in df_d.columns:
         df_d = df_d.sort_values(by="date", ascending=False).head(10)
@@ -288,13 +321,14 @@ all_codes = list(dict.fromkeys([stock_id] + cur_wl + [x["code"] for g in ("up", 
 
 def render_card(item, q, prefix):
     c, role, is_cur = item["code"], item["role"], (item["code"] == stock_id)
+    nm = q["name"] if q else STOCK_NAME_FALLBACK.get(c, c)
     if q:
         clr = "#FF4B4B" if q["chg"] > 0 else ("#00C853" if q["chg"] < 0 else "#AAA")
         bg = "rgba(255,75,75,0.1)" if q["chg"] > 0 else ("rgba(0,200,83,0.1)" if q["chg"] < 0 else "rgba(128,128,128,0.08)")
-        st.markdown(f'<div style="border:{"2.5px" if is_cur else "1px"} solid {clr}; background:{bg}; border-radius:8px; padding:8px; margin-bottom:6px;"><small style="color:#999;">{"🎯 [分析中] " if is_cur else ""}{role}</small><div style="display:flex; justify-content:space-between;"><b>{q["name"]} ({c})</b><b style="color:{clr};">{q["close"]:.2f}</b></div><div style="text-align:right; font-size:13px; color:{clr};">{q["chg"]:+.2f} ({q["pct"]:+.2f}%)</div></div>', unsafe_allow_html=True)
+        st.markdown(f'<div style="border:{"2.5px" if is_cur else "1px"} solid {clr}; background:{bg}; border-radius:8px; padding:8px; margin-bottom:6px;"><small style="color:#999;">{"🎯 [分析中] " if is_cur else ""}{role}</small><div style="display:flex; justify-content:space-between;"><b>{nm} ({c})</b><b style="color:{clr};">{q["close"]:.2f}</b></div><div style="text-align:right; font-size:13px; color:{clr};">{q["chg"]:+.2f} ({q["pct"]:+.2f}%)</div></div>', unsafe_allow_html=True)
     else:
-        st.markdown(f'<div style="border:1px solid #444; border-radius:8px; padding:8px; margin-bottom:6px;"><small>{role}</small><br><b>代號 {c}</b></div>', unsafe_allow_html=True)
-    if not is_cur and st.button(f"切換分析 {c}", key=f"{prefix}_{c}", use_container_width=True):
+        st.markdown(f'<div style="border:1px solid #444; border-radius:8px; padding:8px; margin-bottom:6px;"><small>{role}</small><br><b>{nm} ({c})</b></div>', unsafe_allow_html=True)
+    if not is_cur and st.button(f"切換分析 {nm} ({c})", key=f"{prefix}_{c}", use_container_width=True):
         st.session_state["active_stock"] = c
         st.rerun()
 
@@ -302,6 +336,7 @@ def render_card(item, q, prefix):
 def live_cockpit():
     quotes = fetch_twse_realtime(all_codes)
     rt = quotes.get(stock_id)
+    disp_name = (rt["name"] if (rt and rt["name"] != stock_id) else comp_info["name"])
     ticks = st.session_state["tick_history"].setdefault(stock_id, [])
     burst = 0
     if rt and rt["vol_lots"] > 0:
@@ -317,18 +352,21 @@ def live_cockpit():
         st.session_state["last_vol_map"][stock_id] = rt["vol_lots"]
 
     ip, ibt, oratio, vbias, dd, dp, dbt = compute_models(rt, ticks, df_5m, df_daily)
-    lat_d, now_t = dd.iloc[-1], (rt["time"] if rt else datetime.datetime.now().strftime("%H:%M:%S"))
-    for msg in ([f"🔥 **AI 機率警報**：{comp_info['name']}({stock_id}) {intraday_win}上漲機率 **{ip}%**（波段 {dp}%），突破 {prob_th}%！"] if (ip >= prob_th or dp >= prob_th) else []) + ([f"⚡ **外盤大單警報**：湧入 **{burst:,} 張** 外盤買單（價 {rt['close']:.2f}），突破 {big_lots} 張！"] if burst >= big_lots else []):
+    lat_d = dd.iloc[-1]
+    tw_now_str = now_tw().strftime("%Y-%m-%d %H:%M:%S")
+    mkt_time = f"{rt['date']} {rt['time']}" if (rt and rt["time"] != "--:--:--") else f"休市/盤後（台灣時間 {tw_now_str}）"
+
+    for msg in ([f"🔥 **AI 機率警報**：{disp_name}({stock_id}) {intraday_win}上漲機率 **{ip}%**（波段 {dp}%），突破 {prob_th}%！"] if (ip >= prob_th or dp >= prob_th) else []) + ([f"⚡ **外盤大單警報**：湧入 **{burst:,} 張** 外盤買單（價 {rt['close']:.2f}），突破 {big_lots} 張！"] if burst >= big_lots else []):
         st.error(msg)
-        if not st.session_state["alert_logs"] or st.session_state["alert_logs"][0] != f"[{now_t}] {msg}":
-            st.session_state["alert_logs"] = ([f"[{now_t}] {msg}"] + st.session_state["alert_logs"])[:20]
+        if not st.session_state["alert_logs"] or st.session_state["alert_logs"][0] != f"[{tw_now_str}] {msg}":
+            st.session_state["alert_logs"] = ([f"[{tw_now_str}] {msg}"] + st.session_state["alert_logs"])[:20]
             if toast_on:
                 st.toast(msg, icon="🚨")
 
     cp = rt["close"] if rt else lat_d["Close"]
     chg = rt["chg"] if rt else (cp - dd["Close"].iloc[-2])
     pct = rt["pct"] if rt else (chg / dd["Close"].iloc[-2] * 100)
-    st.markdown(f"### 📌 {comp_info['name']} ({stock_id}) ｜ `{tree_data['name']}` ｜ 時間：`{now_t}`")
+    st.markdown(f"### 📌 {disp_name} ({stock_id}) ｜ `{tree_data['name']}` ｜ {mkt_time}")
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("證交所即時價", f"{cp:.2f}", f"{chg:+.2f} ({pct:+.2f}%)")
     k2.metric("當日累積量", f"{(rt['vol_lots'] if rt else int(lat_d['Volume']/1000)):,} 張")
@@ -347,12 +385,25 @@ def live_cockpit():
             st.info("非交易時段或暫無五檔")
     with ct:
         st.markdown("#### ⏱️ 即時成交明細")
-        st.dataframe(pd.DataFrame(ticks)[["時間", "成交價", "單量(張)", "盤別", "總量(張)"]], hide_index=True, use_container_width=True, height=225) if ticks else st.info("等待盤中撮合...")
+        if ticks:
+            st.dataframe(pd.DataFrame(ticks)[["時間", "成交價", "單量(張)", "盤別", "總量(張)"]], hide_index=True, use_container_width=True, height=225)
+        else:
+            st.info("等待盤中撮合...")
     with cc:
-        st.markdown("#### 📊 日 K 線與均線")
-        pdf = dd.tail(80)
-        fig = go.Figure([go.Candlestick(x=pdf["Date"], open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], name="K線", increasing_line_color="red", decreasing_line_color="green"), go.Scatter(x=pdf["Date"], y=pdf["MA5"], line=dict(color="orange", width=1), name="5MA"), go.Scatter(x=pdf["Date"], y=pdf["MA20"], line=dict(color="blue", width=1.5), name="20MA")])
-        fig.update_layout(xaxis_rangeslider_visible=False, height=265, margin=dict(t=5, b=5, l=5, r=5))
+        chart_mode = st.radio("📊 走勢圖週期切換", ["分時(5分K)", "日線", "月線"], index=1, horizontal=True)
+        if chart_mode == "分時(5分K)" and df_5m is not None and not df_5m.empty:
+            p5 = df_5m.tail(54).copy()
+            x_val = pd.to_datetime(p5.iloc[:, 0]).dt.tz_convert(TZ_TW).dt.strftime("%m-%d %H:%M") if pd.to_datetime(p5.iloc[:, 0]).dt.tz is not None else pd.to_datetime(p5.iloc[:, 0]).dt.strftime("%m-%d %H:%M")
+            fig = go.Figure([go.Scatter(x=x_val, y=p5["Close"], mode="lines", line=dict(color="#1E88E5", width=2), fill="tozeroy", fillcolor="rgba(30,136,229,0.1)", name="分時走勢")])
+        elif chart_mode == "月線":
+            dm = dd.copy()
+            dm["YM"] = pd.to_datetime(dm["Date"]).dt.to_period("M").astype(str)
+            pm = dm.groupby("YM", as_index=False).agg({"Open": "first", "High": "max", "Low": "min", "Close": "last"}).tail(24)
+            fig = go.Figure([go.Candlestick(x=pm["YM"], open=pm["Open"], high=pm["High"], low=pm["Low"], close=pm["Close"], name="月K", increasing_line_color="red", decreasing_line_color="green")])
+        else:
+            pdf = dd.tail(80)
+            fig = go.Figure([go.Candlestick(x=pdf["Date"], open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], name="日K", increasing_line_color="red", decreasing_line_color="green"), go.Scatter(x=pdf["Date"], y=pdf["MA5"], line=dict(color="orange", width=1), name="5MA"), go.Scatter(x=pdf["Date"], y=pdf["MA20"], line=dict(color="blue", width=1.5), name="20MA")])
+        fig.update_layout(xaxis_rangeslider_visible=False, height=250, margin=dict(t=5, b=5, l=5, r=5))
         st.plotly_chart(fig, use_container_width=True)
 
     st.divider()
@@ -377,9 +428,9 @@ def live_cockpit():
 
 live_cockpit()
 st.divider()
-t_news, t_chips, t_fund = st.tabs(["📰 個股與產業鏈即時新聞（時間排序）", "🏦 三大法人與融資融券", "🏢 個股簡介與歷年股利"])
+t_news, t_chips, t_fund = st.tabs(["📰 個股與產業鏈即時新聞（台灣時間排序）", "🏦 三大法人與融資融券", "🏢 個股簡介與歷年股利"])
 with t_news:
-    for col_n, title_n, n_list, clr_n in zip(st.columns(2), (f"📌 個股新聞：{comp_info['name']}", f"🏭 產業動態：{tree_data['name']}"), (stock_news, ind_news), ("#FF4B4B", "#1E88E5")):
+    for col_n, title_n, n_list, clr_n in zip(st.columns(2), (f"📌 個股新聞：{comp_info['name']} ({stock_id})", f"🏭 產業動態：{tree_data['name']}"), (stock_news, ind_news), ("#FF4B4B", "#1E88E5")):
         with col_n:
             st.markdown(f"#### {title_n}")
             for n in n_list:
