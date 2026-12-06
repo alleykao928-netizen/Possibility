@@ -508,7 +508,7 @@ def live_cockpit():
             side, lbl, burst = ("外盤", "🔴 外盤(買)", diff) if rt["close"] >= a1 else (("內盤", "🟢 內盤(賣)", 0) if rt["close"] <= b1 else ("中性", "⚪ 中性", 0))
             ticks.insert(0, {"時間": rt["time"], "成交價": f"{rt['close']:.2f}", "單量(張)": diff, "raw": diff, "side": side, "盤別": lbl, "總量(張)": f"{rt['vol_lots']:,}"})
             st.session_state["tick_history"][stock_id] = ticks[:30]
-            st.session_state.setdefault("last_vol_map", {})[stock_id] = rt["vol_lots"])
+            st.session_state.setdefault("last_vol_map", {})[stock_id] = rt["vol_lots"]
 
     ip, ibt, oratio, vbias, day_vwap_val, day_df, last_day, dd, dp, dbt = compute_all_predictions(rt, ticks, df_5m, df_daily)
     lat_d = dd.iloc[-1]
