@@ -134,11 +134,11 @@ big_lots = st.sidebar.number_input("外盤大單門檻 (張)", 5, 5000, 50, 10)
 stock_id = st.session_state["active_stock"]
 
 def fetch_twse_realtime(tickers):
-  uniq = list(dict.fromkeys([t.strip() for t in tickers if t.strip()]))
-  url = f"https://twse.com.tw{'|'.join([f'tse_{t}.tw|otc_{t}.tw' for t in uniq])}&json=1&delay=0"
-  res_map = {}
-  try:
-      data = requests.get(url, headers={**BROWSER_HEADERS, "Referer": "https://twse.com.tw"}, timeout=5, verify=False).json()
+    uniq = list(dict.fromkeys([t.strip() for t in tickers if t.strip()]))
+    url = f"https://twse.com.tw{'|'.join([f'tse_{t}.tw|otc_{t}.tw' for t in uniq])}&json=1&delay=0"
+    res_map = {}
+    try:
+        data = requests.get(url, headers={**BROWSER_HEADERS, "Referer": "https://twse.com.tw"}, timeout=5, verify=False).json()
         for info in data.get("msgArray", []):
             c = info.get("c")
             if not c:
