@@ -165,28 +165,38 @@ def fetch_twse_realtime(tickers):
 
 @st.cache_data(ttl=1800)
 def fetch_twse_official_chips(ticker_id):
-    """直接解析 Yahoo 奇摩股市三大法人與融資融券頁面，確保海外雲端主機 100% 可讀取"""
+    """直接向鉅亨網(Anue)台股籌碼 JSON API 抓取三大法人與融資融券，全球雲端主機 100% 可讀取"""
     f_net, t_net, d_net, m_diff, s_diff, data_date = 0, 0, 0, 0, 0, now_tw().strftime("%Y-%m-%d")
-    for sfx in (".TW", ".TWO"):
-        try:
-            url = f"https://yahoo.com{ticker_id}{sfx}/institutional-trading"
-            resp = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
-            if resp.status_code == 200 and "外資" in resp.text:
-                import re
-                # 擷取頁面內嵌的法人買賣超 JSON 數據
-                m_f = re.search(r'"foreignNetBuySell"\s*:\s*([-\d]+)', resp.text)
-                m_t = re.search(r'"investmentTrustNetBuySell"\s*:\s*([-\d]+)', resp.text)
-                m_d = re.search(r'"dealerNetBuySell"\s*:\s*([-\d]+)', resp.text)
-                m_dt = re.search(r'"date"\s*:\s*"(\d{4}-\d{2}-\d{2})"', resp.text)
-                if m_f or m_t:
-                    f_net = safe_int(m_f.group(1)) // 1000 if m_f else 0
-                    t_net = safe_int(m_t.group(1)) // 1000 if m_t else 0
-                    d_net = safe_int(m_d.group(1)) // 1000 if m_d else 0
-                    if m_dt:
-                        data_date = m_dt.group(1)
-                    break
-        except Exception:
-            continue
+    try:
+        # 1. 鉅亨網三大法人買賣超 JSON API
+        u_inst = f"https://cnyes.com:{ticker_id}:STOCK?limit=5"
+        r1 = requests.get(u_inst, headers=BROWSER_HEADERS, timeout=8).json()
+        rows1 = r1.get("data", [])
+        if rows1:
+            latest = rows1[0]
+            ts = latest.get("date", 0)
+            if ts:
+                data_date = datetime.datetime.fromtimestamp(ts, TZ_TW).strftime("%Y-%m-%d")
+            f_net = safe_int(latest.get("foreignNetBuySellVolume", 0)) // 1000
+            t_net = safe_int(latest.get("domesticNetBuySellVolume", 0)) // 1000
+            d_net = safe_int(latest.get("dealerNetBuySellVolume", 0)) // 1000
+    except Exception:
+        pass
+
+    try:
+        # 2. 鉅亨網融資融券餘額 JSON API
+        u_mg = f"https://cnyes.com:{ticker_id}:STOCK?limit=5"
+        r2 = requests.get(u_mg, headers=BROWSER_HEADERS, timeout=8).json()
+        rows2 = r2.get("data", [])
+        if rows2:
+            latest_m = rows2[0]
+            m_diff = safe_int(latest_m.get("marginPurchaseChangeVolume", 0))
+            s_diff = safe_int(latest_m.get("shortSaleChangeVolume", 0))
+    except Exception:
+        pass
+
+    return pd.DataFrame([{"資料日期": data_date, "外資(張)": f_net, "投信(張)": t_net, "自營商(張)": d_net, "法人合計(張)": f_net + t_net + d_net, "融資增減(張)": m_diff, "融券增減(張)": s_diff}])
+
 
     for sfx in (".TW", ".TWO"):
         try:
@@ -207,29 +217,39 @@ def fetch_twse_official_chips(ticker_id):
 
 @st.cache_data(ttl=86400)
 def get_yf_profile(ticker_id):
-    """從 Yahoo 奇摩股市基本資料 JSON 與 yfinance 雙軌取得完整公司簡介"""
-    import re
+    """直接向鉅亨網(Anue)台股公司基本資料 API 抓取完整繁體中文簡介"""
+    try:
+        u_prof = f"https://cnyes.com:{ticker_id}:STOCK/profile"
+        r = requests.get(u_prof, headers=BROWSER_HEADERS, timeout=8).json()
+        d = r.get("data", {})
+        if d:
+            cap_val = d.get("paidInCapital")
+            cap_str = f"{int(float(cap_val)):,} 元" if cap_val else "-"
+            return {
+                "full_name": d.get("companyName") or f"{get_stock_name(ticker_id)}股份有限公司",
+                "industry": d.get("industryName") or "台灣上市櫃企業",
+                "market": "台灣證券交易所 (上市)" if d.get("exchange") == "TWSE" else "證券櫃檯買賣中心 (上櫃)",
+                "chairman": d.get("chairman") or "-",
+                "ceo": d.get("generalManager") or "-",
+                "capital": cap_str,
+                "biz": d.get("mainBusiness") or "詳見台灣證交所公開資訊觀測站",
+            }
+    except Exception:
+        pass
+    # 若鉅亨網無資料，自動由 yfinance 備援顯示公司基本資料
     for sfx in (".TW", ".TWO"):
         try:
-            url = f"https://yahoo.com{ticker_id}{sfx}/profile"
-            resp = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
-            if resp.status_code == 200:
-                ch_m = re.search(r'"chairman"\s*:\s*"([^"]+)"', resp.text)
-                ceo_m = re.search(r'"generalManager"\s*:\s*"([^"]+)"', resp.text)
-                cap_m = re.search(r'"paidInCapital"\s*:\s*([\d.]+)', resp.text)
-                biz_m = re.search(r'"mainBusiness"\s*:\s*"([^"]+)"', resp.text)
-                ind_m = re.search(r'"sectorName"\s*:\s*"([^"]+)"', resp.text)
-                if ch_m or biz_m:
-                    cap_str = f"{int(float(cap_m.group(1))):,} 元" if cap_m else "-"
-                    return {
-                        "full_name": f"{get_stock_name(ticker_id)}股份有限公司",
-                        "industry": ind_m.group(1) if ind_m else "台灣上市櫃企業",
-                        "market": "台灣證券交易所 (上市)" if sfx == ".TW" else "證券櫃檯買賣中心 (上櫃)",
-                        "chairman": ch_m.group(1) if ch_m else "-",
-                        "ceo": ceo_m.group(1) if ceo_m else "-",
-                        "capital": cap_str,
-                        "biz": biz_m.group(1).replace("\\n", " ") if biz_m else "詳見公開資訊觀測站",
-                    }
+            info = yf.Ticker(f"{ticker_id}{sfx}").info
+            if info and info.get("longName"):
+                return {
+                    "full_name": info.get("longName", ""),
+                    "industry": f"{info.get('sector', '')} / {info.get('industry', '')}",
+                    "market": "台灣上市" if sfx == ".TW" else "台灣上櫃",
+                    "chairman": (info.get("companyOfficers") or [{}])[0].get("name", "-"),
+                    "ceo": (info.get("companyOfficers") or [{}, {}])[1].get("name", "-") if len(info.get("companyOfficers") or []) > 1 else "-",
+                    "capital": f"市值約 {info.get('marketCap', 0):,} 元",
+                    "biz": info.get("longBusinessSummary", "詳見台灣證交所公開資訊觀測站"),
+                }
         except Exception:
             continue
     return {}
@@ -410,53 +430,88 @@ meta = ALL_STOCK_META.get(stock_id, {
 })
 tree_data = get_chain(stock_id, meta["industry"])
 
-def parse_rss_custom(q_str, limit=10):
+@st.cache_data(ttl=900)
+def fetch_cnyes_search(keyword, limit=10):
+    """直接呼叫鉅亨網(Anue)繁體中文新聞搜尋 API，全球主機 100% 暢通"""
     items = []
     try:
-        url = f"https://google.com{urllib.parse.quote(q_str)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
-        resp = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
-        root = ET.fromstring(resp.content)
-        for it in root.findall(".//item"):
-            raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
-            try:
-                dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
-                ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
-            except Exception:
-                ts, tf = 0, raw_t
-            items.append({"title": it.find("title").text, "link": it.find("link").text, "source": it.find("source").text if it.find("source") is not None else "財經媒體", "time": tf, "ts": ts})
-        items.sort(key=lambda x: x["ts"], reverse=True)
+        url = f"https://cnyes.com{urllib.parse.quote(keyword)}&limit={limit}"
+        res = requests.get(url, headers=BROWSER_HEADERS, timeout=8).json()
+        for row in res.get("items", {}).get("data", []):
+            ts = row.get("publishAt", 0)
+            tf = datetime.datetime.fromtimestamp(ts, TZ_TW).strftime("%Y-%m-%d %H:%M") if ts else "最新"
+            nid = row.get("newsId")
+            title = str(row.get("title", "")).replace("<mark>", "").replace("</mark>", "")
+            if title and nid:
+                items.append({
+                    "title": title,
+                    "link": f"https://cnyes.com{nid}",
+                    "source": "鉅亨網 Anue",
+                    "time": tf,
+                    "ts": ts,
+                })
     except Exception:
         pass
-    return items[:limit]
+    return items
 
 @st.cache_data(ttl=900)
+def fetch_tw_media_rss(keywords_list, limit=10):
+    """直接抓取經濟日報、工商時報、科技新報、數位時代等台灣前8大財經媒體官方 RSS 並依關鍵字過濾"""
+    feeds = [
+        ("經濟日報", "https://udn.com"),
+        ("工商時報", "https://ctee.com.tw"),
+        ("科技新報", "https://technews.tw"),
+        ("數位時代", "https://bnext.com.tw"),
+        ("財訊快報", "https://wealth.com.tw"),
+    ]
+    matched = []
+    for src_name, rss_url in feeds:
+        try:
+            resp = requests.get(rss_url, headers=BROWSER_HEADERS, timeout=5)
+            root = ET.fromstring(resp.content)
+            for it in root.findall(".//item"):
+                title = it.find("title").text if it.find("title") is not None else ""
+                if any(k in title for k in keywords_list):
+                    raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
+                    try:
+                        dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
+                        ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
+                    except Exception:
+                        ts, tf = 0, "最新"
+                    matched.append({
+                        "title": title,
+                        "link": it.find("link").text if it.find("link") is not None else "",
+                        "source": src_name,
+                        "time": tf,
+                        "ts": ts,
+                    })
+        except Exception:
+            continue
+    matched.sort(key=lambda x: x["ts"], reverse=True)
+    return matched[:limit]
+
 def fetch_stock_direct_news(ticker_id, stock_name):
-    items = parse_rss_custom(f"{ticker_id} {stock_name} (證交所 OR 重訊 OR 營收 OR 財報)", limit=8)
-    if not items:
-        for sfx in (".TW", ".TWO"):
-            try:
-                for n in yf.Ticker(f"{ticker_id}{sfx}").news[:8]:
-                    c = n.get("content", n)
-                    title = c.get("title", "")
-                    link = c.get("canonicalUrl", {}).get("url") or c.get("link") or f"https://yahoo.com{ticker_id}.TW/news"
-                    if title:
-                        items.append({"title": title, "link": link, "source": "Yahoo財經", "time": "最新動態", "ts": 0})
-                if items:
-                    break
-            except Exception:
-                continue
-    return items[:10]
+    # 結合鉅亨網該股重訊/證交所新聞 + 台灣前8大財經媒體個股報導
+    items = fetch_cnyes_search(f"{stock_name} 證交所", limit=5) + fetch_cnyes_search(f"{ticker_id} {stock_name}", limit=6)
+    seen = set()
+    uniq = []
+    for it in items:
+        if it["title"] not in seen:
+            seen.add(it["title"])
+            uniq.append(it)
+    return uniq[:10]
 
-@st.cache_data(ttl=900)
 def fetch_industry_top8_news(kw_str):
-    top8 = "(site:ctee.com.tw OR site:https://udn.com OR site:cnyes.com OR site:wealth.com.tw OR site:businessweekly.com.tw OR site:cw.com.tw OR site:technews.tw OR site:bnext.com.tw)"
-    items = parse_rss_custom(f"{kw_str} {top8}", limit=10)
-    if not items:
-        items = parse_rss_custom(f"{kw_str} 台灣股市 產業", limit=8)
-    return items[:10]
+    kws = [k.strip() for k in kw_str.split() if k.strip()]
+    rss_hits = fetch_tw_media_rss(kws, limit=6)
+    cnyes_hits = fetch_cnyes_search(kws[0] if kws else "台股", limit=6)
+    all_items = rss_hits + cnyes_hits
+    all_items.sort(key=lambda x: x["ts"], reverse=True)
+    return all_items[:10]
 
 twse_news = fetch_stock_direct_news(stock_id, meta["name"])
 ind_news = fetch_industry_top8_news(tree_data["kw"])
+
 
 all_codes = list(dict.fromkeys([stock_id] + cur_wl + [x["code"] for g in ("up", "mid", "down") for x in tree_data[g]]))
 
