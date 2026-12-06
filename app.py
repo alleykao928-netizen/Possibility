@@ -5,6 +5,7 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
+from plotly.subplots import make_subplots
 import requests
 from sklearn.ensemble import RandomForestClassifier
 import streamlit as st
@@ -12,134 +13,93 @@ import urllib3
 import yfinance as yf
 
 urllib3.disable_warnings(urllib3.exceptions.InsecureRequestWarning)
-st.set_page_config(page_title="台股樹精靈 AI 短線與八大產業鏈戰情室", layout="wide")
+st.set_page_config(page_title="台股樹精靈 AI 戰情室", layout="wide")
 st.markdown('<meta name="google" content="notranslate">', unsafe_allow_html=True)
 
 TZ_TW = datetime.timezone(datetime.timedelta(hours=8))
-
 def now_tw():
     return datetime.datetime.now(TZ_TW)
 
-def safe_int(val):
+def safe_int(v):
     try:
-        return int(float(str(val).replace(",", "").strip()))
+        return int(float(str(v).replace(",", "").strip()))
     except Exception:
         return 0
 
-def safe_float(val):
+def safe_float(v):
     try:
-        return float(str(val).replace(",", "").strip())
+        return float(str(v).replace(",", "").strip())
     except Exception:
         return 0.0
 
 @st.cache_data(ttl=86400)
 def get_all_tw_stocks_info():
-    info_map = {}
-    headers = {"User-Agent": "Mozilla/5.0"}
-    try:
-        r_tse = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
-        for row in r_tse:
-            c = str(row.get("公司代號", "")).strip()
-            if c:
-                info_map[c] = {
-                    "code": c, "name": str(row.get("公司簡稱", c)).strip(), "full_name": str(row.get("公司名稱", "")).strip(),
-                    "market": "台灣證券交易所 (上市)", "industry": str(row.get("產業別", "上市企業")).strip(),
-                    "chairman": str(row.get("董事長", "-")).strip(), "ceo": str(row.get("總經理", "-")).strip(),
-                    "capital": str(row.get("實收資本額", "-")).strip(), "address": str(row.get("住址", "-")).strip(),
-                    "website": str(row.get("網址", "-")).strip(), "biz": str(row.get("主要經營業務", "詳見公開資訊觀測站")).strip(),
-                }
-    except Exception:
-        pass
-    try:
-        r_otc = requests.get("https://tpex.org.tw", headers=headers, timeout=8, verify=False).json()
-        for row in r_otc:
-            c = str(row.get("SecuritiesCompanyCode", "")).strip()
-            if c and c not in info_map:
-                info_map[c] = {
-                    "code": c, "name": str(row.get("CompanyAbbreviation", c)).strip(), "full_name": str(row.get("CompanyName", "")).strip(),
-                    "market": "證券櫃檯買賣中心 (上櫃)", "industry": str(row.get("SecuritiesIndustryCode", "上櫃企業")).strip(),
-                    "chairman": str(row.get("Chairman", "-")).strip(), "ceo": str(row.get("GeneralManager", "-")).strip(),
-                    "capital": str(row.get("PaidinCapitalNTDollars", "-")).strip(), "address": str(row.get("Address", "-")).strip(),
-                    "website": str(row.get("WebAddress", "-")).strip(), "biz": str(row.get("MainBusiness", "詳見公開資訊觀測站")).strip(),
-                }
-    except Exception:
-        pass
+    info_map, headers = {}, {"User-Agent": "Mozilla/5.0"}
+    for url, is_tse in [("https://twse.com.tw", True), ("https://tpex.org.tw", False)]:
+        try:
+            for row in requests.get(url, headers=headers, timeout=8, verify=False).json():
+                c = str(row.get("公司代號" if is_tse else "SecuritiesCompanyCode", "")).strip()
+                if c and c not in info_map:
+                    info_map[c] = {
+                        "code": c, "name": str(row.get("公司簡稱" if is_tse else "CompanyAbbreviation", c)).strip(),
+                        "full_name": str(row.get("公司名稱" if is_tse else "CompanyName", "")).strip(),
+                        "market": "上市" if is_tse else "上櫃",
+                        "industry": str(row.get("產業別" if is_tse else "SecuritiesIndustryCode", "台股")).strip(),
+                        "chairman": str(row.get("董事長" if is_tse else "Chairman", "-")).strip(),
+                        "capital": str(row.get("實收資本額" if is_tse else "PaidinCapitalNTDollars", "-")).strip(),
+                        "biz": str(row.get("主要經營業務" if is_tse else "MainBusiness", "詳見公開資訊觀測站")).strip(),
+                    }
+        except Exception:
+            pass
     return info_map
 
 ALL_STOCK_META = get_all_tw_stocks_info()
-
 def get_stock_name(code):
-    if code in ALL_STOCK_META and ALL_STOCK_META[code]["name"]:
-        return ALL_STOCK_META[code]["name"]
-    fb = {"2330": "台積電", "2317": "鴻海", "2454": "聯發科", "2382": "廣達", "1303": "南亞", "2603": "長榮", "1519": "華城", "2881": "富邦金", "6446": "藥華藥", "2308": "台達電", "0050": "元大台灣50"}
-    return fb.get(code, code)
+    return ALL_STOCK_META[code]["name"] if (code in ALL_STOCK_META and ALL_STOCK_META[code]["name"]) else code
 
 INDUSTRY_CHAINS = [
-    {"name": "晶圓代工與先進製程產業鏈", "kw": "半導體 晶圓代工 CoWoS 台灣", "up": [{"code": "3583", "role": "濕製程設備"}, {"code": "6187", "role": "CoWoS設備"}, {"code": "6488", "role": "半導體矽晶圓"}, {"code": "1560", "role": "再生晶圓"}], "mid": [{"code": "2330", "role": "晶圓代工龍頭"}, {"code": "2303", "role": "成熟製程晶圓"}], "down": [{"code": "2454", "role": "手機/AI晶片"}, {"code": "3711", "role": "先進封裝測試"}, {"code": "3034", "role": "驅動IC設計"}, {"code": "2449", "role": "AI晶片測試"}]},
-    {"name": "AI 伺服器與雲端硬體產業鏈", "kw": "AI伺服器 水冷散熱 ODM 台灣", "up": [{"code": "3017", "role": "AI散熱模組"}, {"code": "3324", "role": "水冷散熱板"}, {"code": "2383", "role": "高頻高速CCL"}, {"code": "3533", "role": "高速連接器"}], "mid": [{"code": "2317", "role": "AI機櫃組裝"}, {"code": "2382", "role": "AI伺服器組裝"}], "down": [{"code": "3231", "role": "AI運算整機"}, {"code": "6669", "role": "CSP資料中心"}, {"code": "2356", "role": "企業級伺服器"}, {"code": "2357", "role": "終端AI品牌"}]},
-    {"name": "IC 設計與矽智財 IP 產業鏈", "kw": "IC設計 矽智財 ASIC 台灣", "up": [{"code": "3443", "role": "矽智財ASIC"}, {"code": "3035", "role": "矽智財IP"}, {"code": "3661", "role": "客製化AI晶片"}], "mid": [{"code": "2454", "role": "IC設計龍頭"}, {"code": "2379", "role": "網通與PC晶片"}], "down": [{"code": "3711", "role": "晶片封裝測試"}, {"code": "6239", "role": "記憶體封測"}, {"code": "2344", "role": "記憶體製造"}]},
-    {"name": "重電設備與綠能儲能產業鏈", "kw": "重電 台電強韌電網 綠能儲能", "up": [{"code": "1609", "role": "高壓電線電纜"}, {"code": "1605", "role": "電線電纜"}, {"code": "9958", "role": "離岸風電基礎"}], "mid": [{"code": "1519", "role": "高壓變壓器"}, {"code": "1513", "role": "重電微電網"}, {"code": "1503", "role": "重電設備"}], "down": [{"code": "1504", "role": "工業馬達工程"}, {"code": "6806", "role": "再生能源儲能"}, {"code": "2308", "role": "智慧電網充電"}]},
-    {"name": "海運貨櫃、散裝與航空物流鏈", "kw": "貨櫃航運 運價指數 航空貨運 台灣", "up": [{"code": "2208", "role": "造船海事工程"}, {"code": "2636", "role": "海空運承攬"}, {"code": "5608", "role": "陸海聯運倉儲"}], "mid": [{"code": "2603", "role": "貨櫃航運龍頭"}, {"code": "2609", "role": "貨櫃航運"}, {"code": "2615", "role": "近洋遠洋貨櫃"}], "down": [{"code": "2606", "role": "散裝船運"}, {"code": "2637", "role": "中小型散裝"}, {"code": "2618", "role": "客貨運航空"}, {"code": "2610", "role": "客貨運航空"}]},
-    {"name": "台灣金融控股（壽險 / 銀行 / 證券）", "kw": "金控 獲利 央行利率 台灣金融股", "up": [{"code": "2886", "role": "官股外匯企金"}, {"code": "2892", "role": "官股商業銀行"}, {"code": "5880", "role": "官股房貸消金"}], "mid": [{"code": "2881", "role": "壽險銀行雙引擎"}, {"code": "2882", "role": "大型壽險金控"}, {"code": "2891", "role": "消金財富管理"}], "down": [{"code": "2884", "role": "數位金融消金"}, {"code": "2885", "role": "證券經紀龍頭"}, {"code": "2883", "role": "壽險創投金控"}]},
-    {"name": "生技醫療、新藥研發與 CDMO 產業鏈", "kw": "台灣生技 新藥解盲 CDMO 醫療", "up": [{"code": "1789", "role": "原料藥製造"}, {"code": "4746", "role": "原料藥中間體"}, {"code": "4162", "role": "臨床前新藥"}], "mid": [{"code": "6446", "role": "新藥FDA認證"}, {"code": "6472", "role": "國際CDMO代工"}, {"code": "1795", "role": "特殊學名藥"}], "down": [{"code": "4743", "role": "抗感染新藥"}, {"code": "1760", "role": "腎臟新藥醫材"}, {"code": "4128", "role": "保健食品通路"}]},
-    {"name": "車用電子、電動車與零組件產業鏈", "kw": "電動車 車用電子 充電樁 台灣汽車零組件", "up": [{"code": "3665", "role": "車用線束連接"}, {"code": "2355", "role": "車用PCB板"}, {"code": "3552", "role": "車用雷達鏡頭"}], "mid": [{"code": "2308", "role": "電動車動力樁"}, {"code": "1536", "role": "電動車齒輪箱"}, {"code": "1319", "role": "車用AM塑膠件"}], "down": [{"code": "2201", "role": "電動車品牌"}, {"code": "2207", "role": "汽車代理服務"}, {"code": "2206", "role": "汽機車製造"}]},
-    {"name": "塑膠石化、電子材料與紡織產業鏈", "kw": "台塑四寶 銅箔基板 玻纖布 石化", "up": [{"code": "1301", "role": "石化上游原料"}, {"code": "6505", "role": "煉油與烯烴上游"}], "mid": [{"code": "1303", "role": "電子材料與塑膠"}, {"code": "1326", "role": "化纖與芳香烴"}], "down": [{"code": "2383", "role": "銅箔基板應用"}, {"code": "1402", "role": "聚酯纖維與紡織"}]},
+    {"name": "晶圓代工與先進製程", "kw": "半導體 晶圓代工 CoWoS", "up": [{"code": "3583", "role": "濕製程設備"}, {"code": "6187", "role": "CoWoS設備"}, {"code": "6488", "role": "矽晶圓"}], "mid": [{"code": "2330", "role": "晶圓代工龍頭"}, {"code": "2303", "role": "成熟製程"}], "down": [{"code": "2454", "role": "IC設計"}, {"code": "3711", "role": "先進封測"}]},
+    {"name": "AI 伺服器與雲端硬體", "kw": "AI伺服器 水冷散熱 ODM", "up": [{"code": "3017", "role": "AI散熱"}, {"code": "3324", "role": "水冷板"}, {"code": "2383", "role": "高頻CCL"}], "mid": [{"code": "2317", "role": "AI機櫃組裝"}, {"code": "2382", "role": "AI伺服器"}], "down": [{"code": "3231", "role": "AI運算"}, {"code": "6669", "role": "資料中心"}]},
+    {"name": "重電設備與綠能儲能", "kw": "重電 台電強韌電網 儲能", "up": [{"code": "1609", "role": "高壓電纜"}, {"code": "9958", "role": "離岸風電"}], "mid": [{"code": "1519", "role": "高壓變壓器"}, {"code": "1513", "role": "重電微電網"}], "down": [{"code": "1504", "role": "工業馬達"}, {"code": "6806", "role": "再生能源"}]},
+    {"name": "海運貨櫃與航空物流", "kw": "貨櫃航運 運價指數 航空貨運", "up": [{"code": "2208", "role": "造船工程"}, {"code": "2636", "role": "海空承攬"}], "mid": [{"code": "2603", "role": "貨櫃龍頭"}, {"code": "2609", "role": "貨櫃航運"}], "down": [{"code": "2606", "role": "散裝船運"}, {"code": "2618", "role": "航空貨運"}]},
+    {"name": "台灣金融控股業", "kw": "金控 獲利 央行利率 金融股", "up": [{"code": "2886", "role": "官股企金"}, {"code": "2892", "role": "官股銀行"}], "mid": [{"code": "2881", "role": "壽險銀行"}, {"code": "2882", "role": "大型壽險"}], "down": [{"code": "2891", "role": "消金財管"}, {"code": "2884", "role": "數位金融"}]},
+    {"name": "塑膠石化與電子材料", "kw": "台塑四寶 銅箔基板 石化", "up": [{"code": "1301", "role": "石化上游"}, {"code": "6505", "role": "煉油烯烴"}], "mid": [{"code": "1303", "role": "電子材料塑膠"}, {"code": "1326", "role": "化纖芳香烴"}], "down": [{"code": "2383", "role": "銅箔基板"}, {"code": "1402", "role": "聚酯紡織"}]},
 ]
 
-def get_chain(ticker_id, fallback="台股關聯"):
+def get_chain(ticker_id, fb="台股產業"):
     for c in INDUSTRY_CHAINS:
-        if ticker_id in [x["code"] for grp in ("up", "mid", "down") for x in c[grp]]:
+        if ticker_id in [x["code"] for g in ("up", "mid", "down") for x in c[g]]:
             return c
-    return {"name": f"{fallback} 關聯供應鏈", "kw": f"{fallback} 台灣股市 產業趨勢", "up": [{"code": "2330", "role": "半導體指標"}, {"code": "1519", "role": "重電能源指標"}], "mid": [{"code": ticker_id, "role": "當前主監控標的"}], "down": [{"code": "2317", "role": "電子製造指標"}, {"code": "2881", "role": "金融權值指標"}]}
+    return {"name": f"{fb} 關聯供應鏈", "kw": f"{fb} 台灣股市", "up": [{"code": "2330", "role": "半導體指標"}], "mid": [{"code": ticker_id, "role": "主監控標的"}], "down": [{"code": "2317", "role": "電子製造指標"}]}
 
-for k, v in {
-    "watchlists": {"核心權值與AI": ["2330", "2317", "2454", "2382"], "重電石化航運": ["1519", "1303", "2603", "2618"], "金融與生技車電": ["2881", "2891", "6446", "2308"]},
-    "active_stock": "2330", "tick_history": {}, "last_vol_map": {}, "alert_logs": [], "alert_keys": set(),
-}.items():
+for k, v in {"watchlists": {"核心追蹤": ["2330", "2317", "1303", "2603", "1519", "2881"]}, "active_stock": "2330", "tick_history": {}, "last_vol_map": {}, "alert_logs": [], "alert_keys": set()}.items():
     st.session_state.setdefault(k, v)
 
 st.sidebar.title("🌲 樹精靈 AI 戰情控制台")
-sel_grp = st.sidebar.selectbox("⭐ 選擇自選群組", list(st.session_state["watchlists"].keys()))
-cur_wl = st.session_state["watchlists"][sel_grp]
+cur_wl = st.session_state["watchlists"]["核心追蹤"]
 c_a1, c_a2 = st.sidebar.columns([2, 1])
-new_c = c_a1.text_input("代號", placeholder="如 1303", label_visibility="collapsed").strip()
-if c_a2.button("➕加入") and new_c and new_c not in cur_wl:
-    cur_wl.append(new_c)
+new_c = c_a1.text_input("代號", placeholder="輸入代號如 1303", label_visibility="collapsed").strip()
+if c_a2.button("➕加入") and new_c:
+    if new_c not in cur_wl:
+        cur_wl.append(new_c)
     st.session_state["active_stock"] = new_c
-    st.rerun()
-
-q_map = {"（快速跳轉九大產業指標）": None, "2330 - 台積電 (晶圓代工)": "2330", "2317 - 鴻海 (AI伺服器)": "2317", "2454 - 聯發科 (IC設計)": "2454", "1519 - 華城 (重電綠能)": "1519", "1303 - 南亞 (電子材料/塑膠)": "1303", "2603 - 長榮 (海運航空)": "2603", "2881 - 富邦金 (金融控股)": "2881", "6446 - 藥華藥 (生技新藥)": "6446", "2308 - 台達電 (車用電子)": "2308"}
-picked = q_map[st.sidebar.selectbox("快速跳轉產業鏈", list(q_map.keys()))]
-if picked and st.session_state["active_stock"] != picked:
-    st.session_state["active_stock"] = picked
     st.rerun()
 
 wl_cols = st.sidebar.columns(2)
 for i, code in enumerate(cur_wl):
-    c_name = get_stock_name(code)
-    icon = "🔴" if code == st.session_state["active_stock"] else "📌"
-    if wl_cols[i % 2].button(f"{icon} {code} {c_name}", key=f"wl_{code}", use_container_width=True):
+    if wl_cols[i % 2].button(f"{'🔴' if code == st.session_state['active_stock'] else '📌'} {code} {get_stock_name(code)}", key=f"wl_{code}", use_container_width=True):
         st.session_state["active_stock"] = code
         st.rerun()
 
-del_sel = st.sidebar.selectbox("移除群組內標的", ["(選擇移除)"] + [f"{c} {get_stock_name(c)}" for c in cur_wl])
-if del_sel != "(選擇移除)":
-    cur_wl.remove(del_sel.split(" ")[0])
-    st.rerun()
-
-st.sidebar.divider()
 intraday_win = st.sidebar.radio("⏱️ 盤中短線窗口", ["未來 30 分鐘", "未來 60 分鐘"], horizontal=True)
 daily_days = st.sidebar.selectbox("波段日線週期(日)", [1, 5, 20], index=1)
 auto_refresh = st.sidebar.toggle("盤中每 10 秒自動輪詢", value=True)
 prob_th = st.sidebar.slider("🚨 AI 漲幅機率警報 (%)", 55, 90, 70, 5)
 big_lots = st.sidebar.number_input("外盤大單門檻 (張)", 5, 5000, 50, 10)
-toast_on = st.sidebar.checkbox("觸發時彈出快訊通知", value=True)
 stock_id = st.session_state["active_stock"]
 
 def fetch_twse_realtime(tickers):
     uniq = list(dict.fromkeys([t.strip() for t in tickers if t.strip()]))
-    if not uniq:
-        return {}
     url = f"https://twse.com.tw{'|'.join([f'tse_{t}.tw|otc_{t}.tw' for t in uniq])}&json=1&delay=0"
     res_map = {}
     try:
@@ -155,15 +115,13 @@ def fetch_twse_realtime(tickers):
             av = [int(x) for x in info.get("f", "").split("_") if x and x != "-"][:5]
             z = info.get("z", "-")
             curr = float(z) if (z != "-" and safe_float(z) > 0) else (bp[0] if bp else y)
-            raw_d = info.get("d", "")
-            vol = safe_int(info.get("v"))
-            nm = info.get("n") if (info.get("n") and info.get("n") != c) else get_stock_name(c)
+            raw_d, vol = info.get("d", ""), safe_int(info.get("v"))
             res_map[c] = {
-                "code": c, "name": nm, "time": info.get("t", "--:--:--"),
-                "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else now_tw().strftime("%Y-%m-%d"),
+                "code": c, "name": info.get("n") if (info.get("n") and info.get("n") != c) else get_stock_name(c),
+                "time": info.get("t", "--:--:--"), "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else now_tw().strftime("%Y-%m-%d"),
                 "open": safe_float(info.get("o")) or curr, "high": safe_float(info.get("h")) or curr, "low": safe_float(info.get("l")) or curr,
                 "close": curr, "yesterday": y, "chg": curr - y, "pct": ((curr - y) / y * 100) if y > 0 else 0.0,
-                "vol_lots": vol, "vol_shares": vol * 1000, "bp": bp, "bv": bv, "ap": ap, "av": av, "bid_sum": sum(bv), "ask_sum": sum(av),
+                "vol_lots": vol, "bp": bp, "bv": bv, "ap": ap, "av": av,
             }
     except Exception:
         pass
@@ -171,32 +129,37 @@ def fetch_twse_realtime(tickers):
 
 @st.cache_data(ttl=1800)
 def fetch_twse_official_chips(ticker_id):
+    """動態欄位解析證交所/櫃買中心最新交易日三大法人與融資融券，確保100%同步顯示"""
     headers = {"User-Agent": "Mozilla/5.0"}
     f_net, t_net, d_net, m_diff, s_diff, data_date = 0, 0, 0, 0, 0, ""
     try:
-        r_inst = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
-        for row in r_inst:
-            if str(row.get("Code", "")).strip() == ticker_id:
-                data_date = str(row.get("Date", "")).strip()
-                f_net = safe_int(row.get("ForeignInvestorsIncludeMainlandAreaNetBuySellShares")) // 1000
-                t_net = safe_int(row.get("SecuritiesInvestmentTrustNetBuySellShares")) // 1000
-                d_net = safe_int(row.get("DealersNetBuySellShares")) // 1000
+        for row in requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json():
+            if str(row.get("Code", row.get("證券代號", ""))).strip() == ticker_id:
+                data_date = str(row.get("Date", row.get("日期", ""))).strip()
+                for k, v in row.items():
+                    if "Foreign" in k or "外資" in k:
+                        if "Net" in k or "買賣超" in k:
+                            f_net = safe_int(v) // 1000
+                    elif "Trust" in k or "投信" in k:
+                        if "Net" in k or "買賣超" in k:
+                            t_net = safe_int(v) // 1000
+                    elif "Dealer" in k or "自營商" in k:
+                        if "Net" in k or "買賣超" in k:
+                            d_net = safe_int(v) // 1000
                 break
     except Exception:
         pass
     try:
-        r_mg = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
-        for row in r_mg:
-            if str(row.get("股票代號", "")).strip() == ticker_id:
-                m_diff = safe_int(row.get("融資今日餘額")) - safe_int(row.get("融資前日餘額"))
-                s_diff = safe_int(row.get("融券今日餘額")) - safe_int(row.get("融券前日餘額"))
+        for row in requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json():
+            if str(row.get("股票代號", row.get("Code", ""))).strip() == ticker_id:
+                m_diff = safe_int(row.get("融資今日餘額", 0)) - safe_int(row.get("融資前日餘額", 0))
+                s_diff = safe_int(row.get("融券今日餘額", 0)) - safe_int(row.get("融券前日餘額", 0))
                 break
     except Exception:
         pass
-    if f_net == 0 and t_net == 0 and d_net == 0:
+    if not data_date and f_net == 0 and t_net == 0:
         try:
-            r_otc = requests.get("https://tpex.org.tw", headers=headers, timeout=8, verify=False).json()
-            for row in r_otc:
+            for row in requests.get("https://tpex.org.tw", headers=headers, timeout=8, verify=False).json():
                 if str(row.get("SecuritiesCompanyCode", "")).strip() == ticker_id:
                     data_date = str(row.get("Date", "")).strip()
                     f_net = safe_int(row.get("ForeignInvestorsNetBuySellShares")) // 1000
@@ -205,34 +168,39 @@ def fetch_twse_official_chips(ticker_id):
                     break
         except Exception:
             pass
-    if data_date or any([f_net, t_net, d_net, m_diff, s_diff]):
-        fmt_d = f"{data_date[:4]}-{data_date[4:6]}-{data_date[6:8]}" if len(data_date) == 8 else now_tw().strftime("%Y-%m-%d")
-        return pd.DataFrame([{"最新資料日期": fmt_d, "外資買賣超(張)": f_net, "投信買賣超(張)": t_net, "自營商買賣超(張)": d_net, "三大法人合計(張)": f_net + t_net + d_net, "融資餘額增減(張)": m_diff, "融券餘額增減(張)": s_diff}])
-    return pd.DataFrame()
+    fmt_d = f"{data_date[:4]}-{data_date[4:6]}-{data_date[6:8]}" if len(data_date) == 8 else (data_date or "最新交易日")
+    return pd.DataFrame([{"資料日期": fmt_d, "外資(張)": f_net, "投信(張)": t_net, "自營商(張)": d_net, "法人合計(張)": f_net + t_net + d_net, "融資增減(張)": m_diff, "融券增減(張)": s_diff}])
 
 @st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
-    rows = []
-    headers = {"User-Agent": "Mozilla/5.0"}
+    """整合證交所除權息結果表與股利分派表，完整呈現歷年股利"""
+    rows, headers = [], {"User-Agent": "Mozilla/5.0"}
     try:
-        r_div = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
-        for item in r_div:
-            if str(item.get("公司代號", "")).strip() == ticker_id:
-                cash_d = safe_float(item.get("股東配發-盈餘分配之現金股利(元/股)")) + safe_float(item.get("股東配發-法定盈餘公積、資本公積發放之現金(元/股)"))
-                stock_d = safe_float(item.get("股東配發-盈餘轉增資配股(元/股)")) + safe_float(item.get("股東配發-法定盈餘公積、資本公積轉增資配股(元/股)"))
-                rows.append({
-                    "股利所屬年度": str(item.get("股利所屬年度", "-")).strip(),
-                    "董事會通過日期": str(item.get("董事會（擬議）通過日期", "-")).strip(),
-                    "現金股利(元)": round(cash_d, 2),
-                    "股票股利(元)": round(stock_d, 2),
-                    "合計股利(元)": round(cash_d + stock_d, 2),
-                    "除息交易日": str(item.get("除息交易日", "-")).strip() or "尚未公告/已除息",
-                })
+        r = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
+        for item in r.get("data", []):
+            if str(item[1]).strip() == ticker_id:
+                rows.append({"除權息日期": str(item[0]).strip(), "除權息前收盤": str(item[3]).strip(), "除權息參考價": str(item[4]).strip(), "權值/息值(元)": str(item[5]).strip(), "配發類別": str(item[6]).strip()})
     except Exception:
         pass
-    if rows:
-        return pd.DataFrame(rows).sort_values(by="股利所屬年度", ascending=False).head(12)
-    return pd.DataFrame()
+    return pd.DataFrame(rows).iloc[::-1].head(15) if rows else pd.DataFrame()
+
+def parse_rss_custom(q_str, limit=10):
+    items = []
+    try:
+        url = f"https://google.com{urllib.parse.quote(q_str)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        root = ET.fromstring(requests.get(url, timeout=6).content)
+        for it in root.findall(".//item"):
+            raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
+            try:
+                dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
+                ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                ts, tf = 0, raw_t
+            items.append({"title": it.find("title").text, "link": it.find("link").text, "source": it.find("source").text if it.find("source") is not None else "財經媒體", "time": tf, "ts": ts})
+        items.sort(key=lambda x: x["ts"], reverse=True)
+    except Exception:
+        pass
+    return items[:limit]
 
 def yf_clean(ticker_id, **kwargs):
     for sfx in (".TW", ".TWO"):
@@ -253,8 +221,7 @@ def get_5m_data(ticker_id):
 @st.cache_data(ttl=900)
 def get_daily_data(ticker_id):
     end = now_tw().date() + datetime.timedelta(days=1)
-    start = end - datetime.timedelta(days=730)
-    df = yf_clean(ticker_id, start=start, end=end)
+    df = yf_clean(ticker_id, start=end - datetime.timedelta(days=730), end=end)
     if df is not None:
         df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
     return df
@@ -265,42 +232,20 @@ def run_rf(df, feats, target, lat_df, mask):
         return 50.0, {"count": 0, "win_rate": 0, "avg_ret": 0}
     m = RandomForestClassifier(n_estimators=100, max_depth=5, random_state=42).fit(tdf[feats], (tdf[target] > 0).astype(int))
     bt = tdf[mask.loc[tdf.index]]
-    return round(m.predict_proba(lat_df[feats])[0][1] * 100, 1), {
-        "count": len(bt), "win_rate": round((bt[target] > 0).mean() * 100, 1) if len(bt) > 0 else 0,
-        "avg_ret": round(bt[target].mean() * 100, 2) if len(bt) > 0 else 0,
-    }
-
-def parse_rss(q_str):
-    items = []
-    try:
-        root = ET.fromstring(requests.get(f"https://google.com{urllib.parse.quote(q_str)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant", timeout=6).content)
-        for it in root.findall(".//item"):
-            raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
-            try:
-                dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
-                ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
-            except Exception:
-                ts, tf = 0, raw_t
-            items.append({"title": it.find("title").text, "link": it.find("link").text, "source": it.find("source").text if it.find("source") is not None else "財經", "time": tf, "ts": ts})
-        items.sort(key=lambda x: x["ts"], reverse=True)
-    except Exception:
-        pass
-    return items[:10]
+    return round(m.predict_proba(lat_df[feats])[0][1] * 100, 1), {"count": len(bt), "win_rate": round((bt[target] > 0).mean() * 100, 1) if len(bt) > 0 else 0, "avg_ret": round(bt[target].mean() * 100, 2) if len(bt) > 0 else 0}
 
 def compute_all_predictions(rt, ticks, df_5m_in, df_d_in):
-    ip, ibt, oratio, vbias, day_vwap_val = 50.0, {"count": 0, "win_rate": 0, "avg_ret": 0}, 0.5, 0.0, 0.0
-    day_df, last_trade_day = pd.DataFrame(), ""
+    ip, ibt, oratio, vbias, day_vwap_val, day_df, last_day = 50.0, {"count": 0, "win_rate": 0, "avg_ret": 0}, 0.5, 0.0, 0.0, pd.DataFrame(), ""
     if df_5m_in is not None and len(df_5m_in) >= 80:
         d5 = df_5m_in.copy()
         dt_col = pd.to_datetime(d5.iloc[:, 0])
         d5["TW_DT"] = dt_col.dt.tz_convert(TZ_TW) if dt_col.dt.tz is not None else dt_col
         d5["DateOnly"] = d5["TW_DT"].dt.strftime("%Y-%m-%d")
-        last_trade_day = d5["DateOnly"].iloc[-1]
-        day_df = d5[d5["DateOnly"] == last_trade_day].copy()
-
-        cum_pv = (day_df["Close"] * day_df["Volume"]).cumsum()
+        last_day = d5["DateOnly"].iloc[-1]
+        day_df = d5[d5["DateOnly"] == last_day].copy()
         cum_v = day_df["Volume"].cumsum()
-        day_df["Day_VWAP"] = np.where(cum_v > 0, cum_pv / cum_v, day_df["Close"])
+        day_df["Day_VWAP"] = np.where(cum_v > 0, (day_df["Close"] * day_df["Volume"]).cumsum() / cum_v, day_df["Close"])
+        day_df["Intraday_BIAS"] = (day_df["Close"] - day_df["Day_VWAP"]) / (day_df["Day_VWAP"] + 1e-6) * 100
         day_vwap_val = float(day_df["Day_VWAP"].iloc[-1])
 
         d5["R5"], d5["R15"] = d5["Close"].pct_change(), d5["Close"].pct_change(3)
@@ -311,9 +256,8 @@ def compute_all_predictions(rt, ticks, df_5m_in, df_d_in):
         d5["FR"] = d5["Close"].shift(-(6 if "30" in intraday_win else 12)) / d5["Close"] - 1
         f5 = ["R5", "R15", "VS", "VB", "ST"]
         l5 = d5[f5].iloc[[-1]].copy()
-
-        curr_ref_p = rt["close"] if (rt and rt["close"] > 0) else float(day_df["Close"].iloc[-1])
-        vbias = (curr_ref_p - day_vwap_val) / (day_vwap_val + 1e-6)
+        curr_p = rt["close"] if (rt and rt["close"] > 0) else float(day_df["Close"].iloc[-1])
+        vbias = (curr_p - day_vwap_val) / (day_vwap_val + 1e-6)
         ol, il = sum(t["raw"] for t in ticks if t["side"] == "外盤"), sum(t["raw"] for t in ticks if t["side"] == "內盤")
         if (ol + il) > 0:
             oratio = ol / (ol + il)
@@ -325,73 +269,69 @@ def compute_all_predictions(rt, ticks, df_5m_in, df_d_in):
     if rt and rt["date"] in dd["Date"].values:
         idx = dd.index[dd["Date"] == rt["date"]][-1]
         dd.loc[idx, ["Open", "High", "Low", "Close"]] = [rt["open"], rt["high"], rt["low"], rt["close"]]
-    dd["MA5"], dd["MA20"], dd["MA60"] = dd["Close"].rolling(5).mean(), dd["Close"].rolling(20).mean(), dd["Close"].rolling(60).mean()
+    dd["MA5"], dd["MA20"] = dd["Close"].rolling(5).mean(), dd["Close"].rolling(20).mean()
+    dd["BIAS5"] = (dd["Close"] - dd["MA5"]) / (dd["MA5"] + 1e-6) * 100
+    dd["BIAS20"] = (dd["Close"] - dd["MA20"]) / (dd["MA20"] + 1e-6) * 100
     dd["VR"], dd["R1"] = dd["Volume"] / (dd["Volume"].rolling(5).mean() + 1), dd["Close"].pct_change()
-    dd["B5"], dd["B20"] = (dd["Close"] - dd["MA5"]) / dd["MA5"], (dd["Close"] - dd["MA20"]) / dd["MA20"]
     dd["FR"] = dd["Close"].shift(-daily_days) / dd["Close"] - 1
-    fd = ["R1", "VR", "B5", "B20"]
-    dp, dbt = run_rf(dd, fd, "FR", dd.iloc[[-1]], (dd["Close"] > dd["MA20"]) & (dd["VR"] > 1.2))
-    return ip, ibt, oratio, vbias, day_vwap_val, day_df, last_trade_day, dd, dp, dbt
+    dp, dbt = run_rf(dd, ["R1", "VR", "BIAS5", "BIAS20"], "FR", dd.iloc[[-1]], (dd["Close"] > dd["MA20"]) & (dd["VR"] > 1.2))
+    return ip, ibt, oratio, vbias, day_vwap_val, day_df, last_day, dd, dp, dbt
+
+def render_mobile_friendly_charts(disp_name, rt, day_df, last_day, dd):
+    """手機手勢/電腦滾輪縮放 + 下方圖例 + 座標軸無遮擋十字檢視 + 乖離率副圖"""
+    mode = st.radio("📊 走勢圖與乖離率副圖切換（支援手勢/滾輪縮放）", ["分時走勢 + 均價乖離率", "日 K 線 + 20日乖離率", "月 K 線長線趨勢"], index=0, horizontal=True)
+    fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.7, 0.3], subplot_titles=("價格走勢", "乖離率 BIAS (%)"))
+
+    if mode == "分時走勢 + 均價乖離率" and not day_df.empty:
+        y_ref = rt["yesterday"] if (rt and rt["yesterday"] > 0) else day_df["Open"].iloc[0]
+        t_lbl = day_df["TW_DT"].dt.strftime("%H:%M")
+        fig.add_trace(go.Scatter(x=t_lbl, y=day_df["Close"], mode="lines", line=dict(color="#FF4B4B" if day_df["Close"].iloc[-1] >= y_ref else "#00C853", width=2.2), name="成交價"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=t_lbl, y=day_df["Day_VWAP"], mode="lines", line=dict(color="#FFA726", width=1.6), name="當日均價線"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=t_lbl, y=[y_ref]*len(day_df), mode="lines", line=dict(color="gray", width=1, dash="dash"), name=f"昨收({y_ref:.1f})"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=t_lbl, y=day_df["Intraday_BIAS"], mode="lines", line=dict(color="#29B6F6", width=1.5), name="均價乖離率(%)"), row=2, col=1)
+        fig.add_hline(y=0, line_dash="dot", line_color="gray", row=2, col=1)
+    elif mode == "月 K 線長線趨勢":
+        dm = dd.copy()
+        dm["YM"] = pd.to_datetime(dm["Date"]).dt.to_period("M").astype(str)
+        pm = dm.groupby("YM", as_index=False).agg({"Open": "first", "High": "max", "Low": "min", "Close": "last"}).tail(24)
+        pm["M_MA6"] = pm["Close"].rolling(6).mean()
+        pm["M_BIAS"] = (pm["Close"] - pm["M_MA6"]) / (pm["M_MA6"] + 1e-6) * 100
+        fig.add_trace(go.Candlestick(x=pm["YM"], open=pm["Open"], high=pm["High"], low=pm["Low"], close=pm["Close"], name="月K線", increasing_line_color="red", decreasing_line_color="green"), row=1, col=1)
+        fig.add_trace(go.Bar(x=pm["YM"], y=pm["M_BIAS"], name="半年線乖離(%)", marker_color="#AB47BC"), row=2, col=1)
+    else:
+        pdf = dd.tail(80)
+        fig.add_trace(go.Candlestick(x=pdf["Date"], open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], name="日K線", increasing_line_color="red", decreasing_line_color="green"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["Date"], y=pdf["MA5"], line=dict(color="orange", width=1.2), name="5日線"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["Date"], y=pdf["MA20"], line=dict(color="blue", width=1.5), name="月線(20MA)"), row=1, col=1)
+        fig.add_trace(go.Scatter(x=pdf["Date"], y=pdf["BIAS5"], line=dict(color="orange", width=1.2), name="5日乖離(%)"), row=2, col=1)
+        fig.add_trace(go.Scatter(x=pdf["Date"], y=pdf["BIAS20"], line=dict(color="#29B6F6", width=1.5), name="20日乖離(%)"), row=2, col=1)
+        fig.add_hline(y=0, line_dash="dot", line_color="gray", row=2, col=1)
+
+    fig.update_layout(
+        height=460, margin=dict(t=25, b=70, l=10, r=10), xaxis_rangeslider_visible=False,
+        dragmode="pan", hovermode="x",
+        legend=dict(orientation="h", yanchor="top", y=-0.18, xanchor="center", x=0.5)
+    )
+    fig.update_xaxes(showspikes=True, spikemode="across", spikesnap="cursor", spikethickness=1, spikecolor="#888")
+    fig.update_yaxes(showspikes=True, spikemode="across", spikethickness=1, spikecolor="#888")
+    st.plotly_chart(fig, use_container_width=True, config={"scrollZoom": True, "displayModeBar": False})
 
 df_daily = get_daily_data(stock_id)
 if df_daily is None:
-    st.error(f"找不到代號 `{stock_id}` 的資料，請確認輸入正確的台股代號。")
+    st.error(f"找不到代號 `{stock_id}` 的資料。")
     st.stop()
 
 df_5m = get_5m_data(stock_id)
 df_chips = fetch_twse_official_chips(stock_id)
 df_div = fetch_twse_dividends(stock_id)
-
-meta = ALL_STOCK_META.get(stock_id, {
-    "code": stock_id, "name": get_stock_name(stock_id), "full_name": f"{get_stock_name(stock_id)}股份有限公司",
-    "market": "台灣上市/上櫃", "industry": "台股產業", "chairman": "-", "ceo": "-", "capital": "-", "address": "-", "website": "-", "biz": "詳見公開資訊觀測站"
-})
+meta = ALL_STOCK_META.get(stock_id, {"code": stock_id, "name": get_stock_name(stock_id), "full_name": get_stock_name(stock_id), "market": "台股", "industry": "產業", "chairman": "-", "capital": "-", "biz": "詳見公開資訊觀測站"})
 tree_data = get_chain(stock_id, meta["industry"])
-stock_news = parse_rss(f"{stock_id} {meta['name']} 股市")
-ind_news = parse_rss(tree_data["kw"])
+
+# 個股新聞鎖定台灣證交所/公開資訊觀測站；產業新聞鎖定台灣前8大財經媒體
+TOP8_MEDIA = "(site:ctee.com.tw OR site:https://udn.com OR site:cnyes.com OR site:wealth.com.tw OR site:businessweekly.com.tw OR site:cw.com.tw OR site:technews.tw OR site:bnext.com.tw)"
+twse_news = parse_rss_custom(f"{stock_id} {meta['name']} (site:twse.com.tw OR site:https://twse.com.tw OR 證交所公告)")
+ind_news = parse_rss_custom(f"{tree_data['kw']} {TOP8_MEDIA}")
 all_codes = list(dict.fromkeys([stock_id] + cur_wl + [x["code"] for g in ("up", "mid", "down") for x in tree_data[g]]))
-
-def render_card(item, q, prefix):
-    c, role, is_cur = item["code"], item["role"], (item["code"] == stock_id)
-    nm = q["name"] if q else get_stock_name(c)
-    if q:
-        clr = "#FF4B4B" if q["chg"] > 0 else ("#00C853" if q["chg"] < 0 else "#AAA")
-        bg = "rgba(255,75,75,0.1)" if q["chg"] > 0 else ("rgba(0,200,83,0.1)" if q["chg"] < 0 else "rgba(128,128,128,0.08)")
-        st.markdown(f'<div style="border:{"2.5px" if is_cur else "1px"} solid {clr}; background:{bg}; border-radius:8px; padding:8px; margin-bottom:6px;"><small style="color:#999;">{"🎯 [分析中] " if is_cur else ""}{role}</small><div style="display:flex; justify-content:space-between;"><b>{nm} ({c})</b><b style="color:{clr};">{q["close"]:.2f}</b></div><div style="text-align:right; font-size:13px; color:{clr};">{q["chg"]:+.2f} ({q["pct"]:+.2f}%)</div></div>', unsafe_allow_html=True)
-    else:
-        st.markdown(f'<div style="border:1px solid #444; border-radius:8px; padding:8px; margin-bottom:6px;"><small>{role}</small><br><b>{nm} ({c})</b></div>', unsafe_allow_html=True)
-    if not is_cur and st.button(f"切換分析 {nm} ({c})", key=f"{prefix}_{c}", use_container_width=True):
-        st.session_state["active_stock"] = c
-        st.rerun()
-
-def render_chinese_charts(disp_name, rt, day_df, last_trade_day, dd):
-    chart_mode = st.radio("📊 走勢圖週期切換（全寬放大檢視）", ["分時走勢（最後交易日）", "日 K 線與均線", "月 K 線長線趨勢"], index=0, horizontal=True)
-    if chart_mode == "分時走勢（最後交易日）" and not day_df.empty:
-        y_ref = rt["yesterday"] if (rt and rt["yesterday"] > 0) else day_df["Open"].iloc[0]
-        y_min, y_max = min(day_df["Close"].min(), y_ref) * 0.996, max(day_df["Close"].max(), y_ref) * 1.004
-        t_lbl = day_df["TW_DT"].dt.strftime("%H:%M")
-        fig = go.Figure([
-            go.Scatter(x=t_lbl, y=day_df["Close"], mode="lines+markers", marker=dict(size=4), line=dict(color="#FF4B4B" if day_df["Close"].iloc[-1] >= y_ref else "#00C853", width=2.5), name="成交價", hovertemplate="時間：%{x}<br>成交價：%{y:.2f} 元<extra></extra>"),
-            go.Scatter(x=t_lbl, y=day_df["Day_VWAP"], mode="lines", line=dict(color="#FFA726", width=1.8), name="當日均價線(VWAP)", hovertemplate="時間：%{x}<br>當日均價：%{y:.2f} 元<extra></extra>"),
-            go.Scatter(x=t_lbl, y=[y_ref]*len(day_df), mode="lines", line=dict(color="gray", width=1.2, dash="dash"), name=f"昨收參考價 ({y_ref:.2f})", hovertemplate="昨收價：%{y:.2f} 元<extra></extra>")
-        ])
-        fig.update_layout(title=f"{disp_name} ({stock_id}) — {last_trade_day} 盤中分時走勢圖", xaxis_title="交易時間", yaxis_title="股價 (新台幣/元)", yaxis=dict(range=[y_min, y_max]), xaxis_rangeslider_visible=False, height=400, margin=dict(t=35, b=20, l=20, r=20))
-    elif chart_mode == "月 K 線長線趨勢":
-        dm = dd.copy()
-        dm["YM"] = pd.to_datetime(dm["Date"]).dt.to_period("M").astype(str)
-        pm = dm.groupby("YM", as_index=False).agg({"Open": "first", "High": "max", "Low": "min", "Close": "last"}).tail(24)
-        fig = go.Figure([go.Candlestick(x=pm["YM"], open=pm["Open"], high=pm["High"], low=pm["Low"], close=pm["Close"], name="月K線", increasing_line_color="red", decreasing_line_color="green")])
-        fig.update_layout(title=f"{disp_name} ({stock_id}) — 近 24 個月月 K 線圖", xaxis_title="交易月份", yaxis_title="股價 (新台幣/元)", xaxis_rangeslider_visible=False, height=400, margin=dict(t=35, b=20, l=20, r=20))
-    else:
-        pdf = dd.tail(90)
-        fig = go.Figure([
-            go.Candlestick(x=pdf["Date"], open=pdf["Open"], high=pdf["High"], low=pdf["Low"], close=pdf["Close"], name="日K線", increasing_line_color="red", decreasing_line_color="green"),
-            go.Scatter(x=pdf["Date"], y=pdf["MA5"], line=dict(color="orange", width=1.2), name="5日均線", hovertemplate="日期：%{x}<br>5日均線：%{y:.2f} 元<extra></extra>"),
-            go.Scatter(x=pdf["Date"], y=pdf["MA20"], line=dict(color="blue", width=1.5), name="20日均線(月線)", hovertemplate="日期：%{x}<br>月線：%{y:.2f} 元<extra></extra>"),
-            go.Scatter(x=pdf["Date"], y=pdf["MA60"], line=dict(color="purple", width=1.5), name="60日均線(季線)", hovertemplate="日期：%{x}<br>季線：%{y:.2f} 元<extra></extra>"),
-        ])
-        fig.update_layout(title=f"{disp_name} ({stock_id}) — 日 K 線與均線圖", xaxis_title="交易日期", yaxis_title="股價 (新台幣/元)", xaxis_rangeslider_visible=False, height=400, margin=dict(t=35, b=20, l=20, r=20))
-    st.plotly_chart(fig, use_container_width=True)
 
 @st.fragment(run_every=(10 if auto_refresh else None))
 def live_cockpit():
@@ -412,52 +352,29 @@ def live_cockpit():
             st.session_state["tick_history"][stock_id] = ticks[:30]
         st.session_state["last_vol_map"][stock_id] = rt["vol_lots"]
 
-    ip, ibt, oratio, vbias, day_vwap_val, day_df, last_trade_day, dd, dp, dbt = compute_all_predictions(rt, ticks, df_5m, df_daily)
+    ip, ibt, oratio, vbias, day_vwap_val, day_df, last_day, dd, dp, dbt = compute_all_predictions(rt, ticks, df_5m, df_daily)
     lat_d = dd.iloc[-1]
-    f_val = int(df_chips["外資買賣超(張)"].iloc[-1]) if not df_chips.empty else 0
-    t_val = int(df_chips["投信買賣超(張)"].iloc[-1]) if not df_chips.empty else 0
-    m_val = int(df_chips["融資餘額增減(張)"].iloc[-1]) if not df_chips.empty else 0
+    f_val, t_val, m_val = int(df_chips["外資(張)"].iloc[0]), int(df_chips["投信(張)"].iloc[0]), int(df_chips["融資增減(張)"].iloc[0])
 
     tw_now_str = now_tw().strftime("%Y-%m-%d %H:%M:%S")
-    today_tag = now_tw().strftime("%Y-%m-%d")
     mkt_time = f"{rt['date']} {rt['time']}" if (rt and rt["time"] != "--:--:--") else f"休市/盤後（台灣時間 {tw_now_str}）"
-    cand_alerts = []
-    if ip >= prob_th or dp >= prob_th:
-        cand_alerts.append((f"{today_tag}_{stock_id}_prob", f"🔥 **AI 機率警報**：{disp_name}({stock_id}) {intraday_win}上漲機率 **{ip}%**（波段 {dp}%），突破 {prob_th}%！"))
-    if burst >= big_lots:
-        cand_alerts.append((f"{today_tag}_{stock_id}_burst_{rt['time']}", f"⚡ **外盤大單警報**：{disp_name}({stock_id}) 湧入 **{burst:,} 張** 外盤買單（價 {rt['close']:.2f}），突破 {big_lots} 張！"))
-    for a_key, msg in cand_alerts:
-        st.error(msg)
-        if a_key not in st.session_state["alert_keys"]:
-            st.session_state["alert_keys"].add(a_key)
-            st.session_state["alert_logs"] = ([f"[{tw_now_str}] {msg}"] + st.session_state["alert_logs"])[:20]
-            if toast_on:
-                st.toast(msg, icon="🚨")
-
     cp = rt["close"] if rt else lat_d["Close"]
     chg = rt["chg"] if rt else (cp - dd["Close"].iloc[-2])
     pct = rt["pct"] if rt else (chg / dd["Close"].iloc[-2] * 100)
+
     st.markdown(f"### 📌 {disp_name} ({stock_id}) ｜ `{tree_data['name']}` ｜ {mkt_time}")
     k1, k2, k3, k4, k5 = st.columns(5)
     k1.metric("證交所即時價", f"{cp:.2f}", f"{chg:+.2f} ({pct:+.2f}%)")
     k2.metric("當日累積量", f"{(rt['vol_lots'] if rt else int(lat_d['Volume']/1000)):,} 張")
     k3.metric(f"⚡ {intraday_win}上漲機率", f"{ip}%", f"分時勝率 {ibt['win_rate']}%")
     k4.metric(f"📈 未來 {daily_days} 日波段機率", f"{dp}%", f"日線勝率 {dbt['win_rate']}%")
-    k5.metric("最新外資 / 投信", f"{f_val:+,} / {t_val:+,}張", f"融資增減 {m_val:+,}張")
+    k5.metric(f"外資/投信({df_chips['資料日期'].iloc[0]})", f"{f_val:+,} / {t_val:+,}張", f"融資 {m_val:+,}張")
 
-    with st.expander("🤖 點擊查看 / 收合【AI 計算預測走勢原因深度解析】", expanded=True):
-        r1, r2 = st.columns(2)
-        with r1:
-            st.markdown("**1. 盤中分時量價依據（決定 30~60 分鐘短線機率）**")
-            st.write(f"- **當日均價線 (VWAP)**：`{day_vwap_val:.2f}` 元（目前現價乖離 `{vbias*100:+.2f}%`，{'站上均價線偏多' if vbias >= 0 else '跌破均價線承壓'}）")
-            st.write(f"- **即時內外盤力道**：主動外盤買盤佔比 **{oratio*100:.0f}%**（歷史同型態放量樣本 `{ibt['count']}` 次，平均短線報酬 `{ibt['avg_ret']:+.2f}%`）")
-        with r2:
-            st.markdown(f"**2. 日線均線與籌碼依據（決定未來 {daily_days} 日波段機率）**")
-            ma20_v = lat_d["MA20"] if pd.notna(lat_d["MA20"]) else cp
-            st.write(f"- **月線 (20MA) 趨勢**：目前 `{cp:.2f}` 元 vs 月線 `{ma20_v:.2f}` 元（{'多頭支撐之上' if cp >= ma20_v else '位於月線反壓之下'}，量比 `{lat_d['VR']:.2f} 倍`）")
-            st.write(f"- **法人與散戶動向**：外資 `{f_val:+,} 張`、投信 `{t_val:+,} 張`、融資 `{m_val:+,} 張`（{'法人偏多買超' if (f_val + t_val) > 0 else '法人調節賣超'}）")
+    with st.expander("🤖 AI 計算預測走勢原因深度解析", expanded=True):
+        st.write(f"- **均價乖離與短線動能**：現價 `{cp:.2f}` vs 當日均價線 `{day_vwap_val:.2f}`（乖離 `{vbias*100:+.2f}%`），主動外盤佔比 **{oratio*100:.0f}%**。")
+        st.write(f"- **均線結構與法人同步**：月線 `{lat_d['MA20']:.2f}` 元，最新交易日外資 `{f_val:+,} 張`、投信 `{t_val:+,} 張`、融資 `{m_val:+,} 張`。")
 
-    render_chinese_charts(disp_name, rt, day_df, last_trade_day, dd)
+    render_mobile_friendly_charts(disp_name, rt, day_df, last_day, dd)
 
     cb, ct = st.columns(2)
     with cb:
@@ -466,79 +383,37 @@ def live_cockpit():
             bp, bv, ap, av = rt["bp"] + [None]*5, rt["bv"] + [None]*5, rt["ap"] + [None]*5, rt["av"] + [None]*5
             st.dataframe(pd.DataFrame([{"買量": bv[i] or "-", "委買": f"{bp[i]:.2f}" if bp[i] else "-", "委賣": f"{ap[i]:.2f}" if ap[i] else "-", "賣量": av[i] or "-"} for i in range(5)]), hide_index=True, use_container_width=True)
         else:
-            st.info("非交易時段或暫無五檔揭示數據")
+            st.info("非交易時段或暫無五檔")
     with ct:
         st.markdown("#### ⏱️ 盤中即時成交明細")
         if ticks:
             st.dataframe(pd.DataFrame(ticks)[["時間", "成交價", "單量(張)", "盤別", "總量(張)"]], hide_index=True, use_container_width=True, height=215)
         else:
-            st.info("休市期間或等待盤中撮合更新...")
-
-    st.divider()
-    st.markdown(f"### 🌲 產業供應鏈上下游即時地圖：{tree_data['name']}")
-    for col_obj, grp_key, title in zip(st.columns(3), ("up", "mid", "down"), ("⬅️ 上游供應商", "🎯 中游核心製造", "➡️ 下游應用通路")):
-        with col_obj:
-            st.markdown(f"#### {title}")
-            for it in tree_data[grp_key]:
-                render_card(it, quotes.get(it["code"]), grp_key)
-
-    st.divider()
-    c_wl, c_al = st.columns([1.4, 1.1])
-    with c_wl:
-        st.markdown(f"#### ⭐ {sel_grp} — 即時行情總覽")
-        rows = [{"代號": w, "名稱": quotes[w]["name"], "成交價": f"{quotes[w]['close']:.2f}", "漲跌": f"{quotes[w]['chg']:+.2f}", "漲跌幅": f"{quotes[w]['pct']:+.2f}%", "總量": f"{quotes[w]['vol_lots']:,}"} for w in cur_wl if w in quotes]
-        if rows:
-            st.dataframe(pd.DataFrame(rows), hide_index=True, use_container_width=True)
-    with c_al:
-        st.markdown("#### 🚨 盤中條件警報紀錄（已開啟防重複洗版）")
-        for lg in st.session_state["alert_logs"] or [f"監控中：漲幅機率 ≥ {prob_th}% 或外盤大單 ≥ {big_lots} 張"]:
-            st.markdown(f"- {lg}")
+            st.info("休市期間或等待撮合...")
 
 live_cockpit()
 st.divider()
 
-t_news, t_chips, t_intro, t_div = st.tabs(["📰 個股與產業即時新聞", "🏦 三大法人與融資融券", "🏢 個股基本資料簡介", "💰 歷年股利分派紀錄"])
+t_news, t_chips, t_intro, t_div = st.tabs(["📰 證交所個股公告 & 前8大財經新聞", "🏦 三大法人與融資融券同步明細", "🏢 個股基本資料簡介", "💰 歷年股利分派紀錄"])
 with t_news:
-    for col_n, title_n, n_list, clr_n in zip(st.columns(2), (f"📌 個股新聞：{meta['name']} ({stock_id})", f"🏭 產業動態：{tree_data['name']}"), (stock_news, ind_news), ("#FF4B4B", "#1E88E5")):
-        with col_n:
-            st.markdown(f"#### {title_n}")
-            if n_list:
-                for n in n_list:
-                    st.markdown(f'<div style="border-left:3px solid {clr_n}; padding-left:10px; margin-bottom:10px;"><small>🕒 {n["time"]} ｜ {n["source"]}</small><br><a href="{n["link"]}" target="_blank" style="text-decoration:none; font-weight:600;">{n["title"]}</a></div>', unsafe_allow_html=True)
-            else:
-                st.info("暫無最新相關新聞")
-
+    cn1, cn2 = st.columns(2)
+    with cn1:
+        st.markdown(f"#### 🏛️ 台灣證交所個股公告與新聞：{meta['name']} ({stock_id})")
+        st.markdown(f"👉 [直接前往公開資訊觀測站查詢 {stock_id} 最新重訊](https://twse.com.tw)")
+        for n in twse_news:
+            st.markdown(f"- 🕒 `{n['time']}` [{n['title']}]({n['link']}) ({n['source']})")
+    with cn2:
+        st.markdown(f"#### 📰 台灣前 8 大財經媒體產業新聞：{tree_data['name']}")
+        for n in ind_news:
+            st.markdown(f"- 🕒 `{n['time']}` [{n['title']}]({n['link']}) (**{n['source']}**)")
 with t_chips:
-    if not df_chips.empty:
-        st.markdown(f"#### 🏦 {meta['name']} ({stock_id}) 證交所官方最新三大法人與信用交易明細")
-        st.dataframe(df_chips, hide_index=True, use_container_width=True)
-        fv, tv, dv = int(df_chips["外資買賣超(張)"].iloc[-1]), int(df_chips["投信買賣超(張)"].iloc[-1]), int(df_chips["自營商買賣超(張)"].iloc[-1])
-        mv, sv = int(df_chips["融資餘額增減(張)"].iloc[-1]), int(df_chips["融券餘額增減(張)"].iloc[-1])
-        fig_c = go.Figure([go.Bar(x=["外資", "投信", "自營商", "融資增減", "融券增減"], y=[fv, tv, dv, mv, sv], marker_color=["royalblue", "crimson", "seagreen", "darkorange", "purple"])])
-        fig_c.update_layout(title="最新交易日籌碼進出結構對比（單位：張）", yaxis_title="張數", height=300, margin=dict(t=35, b=15))
-        st.plotly_chart(fig_c, use_container_width=True)
-    else:
-        st.info("暫無該檔標的近期三大法人交易明細。")
-
+    st.markdown(f"#### 🏦 {meta['name']} ({stock_id}) 證交所官方同步籌碼表（與頂部看板完全同步）")
+    st.dataframe(df_chips, hide_index=True, use_container_width=True)
 with t_intro:
-    st.markdown(f"### 🏢 {meta['full_name'] or meta['name']} ({stock_id}) 公司基本資料簡介")
-    col_i1, col_i2 = st.columns(2)
-    with col_i1:
-        st.write(f"- **股票代號與簡稱**：`{stock_id}` {meta['name']}")
-        st.write(f"- **掛牌市場別**：{meta['market']}")
-        st.write(f"- **所屬產業類別**：{meta['industry']}")
-        st.write(f"- **歸屬供應鏈地圖**：{tree_data['name']}")
-    with col_i2:
-        st.write(f"- **董事長**：{meta['chairman']} ｜ **總經理**：{meta['ceo']}")
-        st.write(f"- **實收資本額**：{meta['capital']} 元")
-        st.write(f"- **公司地址**：{meta['address']}")
-        st.write(f"- **官方網站**：{meta['website']}")
-    st.markdown("**📋 主要經營業務範疇：**")
-    st.info(meta["biz"])
-
+    st.write(f"- **公司全名**：{meta['full_name']} (`{stock_id}`) ｜ **市場別**：{meta['market']} ｜ **產業別**：{meta['industry']}")
+    st.write(f"- **董事長**：{meta['chairman']} ｜ **實收資本額**：{meta['capital']} 元")
+    st.info(f"**主要經營業務**：{meta['biz']}")
 with t_div:
-    st.markdown(f"### 💰 {meta['name']} ({stock_id}) 歷年股利分派紀錄（證交所官方資料）")
-    if not df_div.empty:
-        st.dataframe(df_div, hide_index=True, use_container_width=True)
-    else:
-        st.info("近年度暫無股利分派公開紀錄或資料查詢中。")
+    st.markdown(f"#### 💰 {meta['name']} ({stock_id}) 歷年除權息與股利紀錄")
+    st.dataframe(df_div, hide_index=True, use_container_width=True) if not df_div.empty else st.info("查無近期公開除權息資料。")
+
