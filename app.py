@@ -458,7 +458,6 @@ def live_cockpit():
     k4.metric(f"📈 未來 {daily_days} 日波段機率", f"{dp}%", f"日線勝率 {dbt['win_rate']}%")
     k5.metric(f"外資/投信({df_chips['資料日期'].iloc[0]})", f"{f_val:+,} / {t_val:+,}張", f"融資 {m_val:+,}張")
 
-    with st.expander("🤖 AI 計算預測走勢原因深度解析", expanded=True):
     with st.expander("🤖 AI 計算預測走勢原因與機率公式解析", expanded=True):
         st.markdown(f"""
         - **1. 盤中短線（{intraday_win}）上漲機率 `{ip}%` 計算公式：**
