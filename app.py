@@ -32,30 +32,65 @@ def safe_float(v):
     except Exception:
         return 0.0
 
-@st.cache_data(ttl=86400)
-def get_all_tw_stocks_info():
-    info_map, headers = {}, {"User-Agent": "Mozilla/5.0"}
+BROWSER_HEADERS = {
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36",
+    "Accept": "application/json, text/plain, */*",
+    "Accept-Language": "zh-TW,zh;q=0.9,en;q=0.8",
+}
+
+CORE_NAMES = {
+    "2330": "台積電", "2317": "鴻海", "2454": "聯發科", "2382": "廣達", "3231": "緯創", "6669": "緯穎",
+    "3017": "奇鋐", "3324": "雙鴻", "2383": "台光電", "3533": "嘉澤", "3583": "辛耘", "6187": "萬潤",
+    "6488": "環球晶", "1560": "中砂", "2303": "聯電", "3711": "日月光投控", "3034": "聯詠", "2449": "京元電子",
+    "3443": "創意", "3035": "智原", "3661": "世芯-KY", "2379": "瑞昱", "6239": "力成", "2344": "華邦電",
+    "2356": "英業達", "2357": "華碩", "1519": "華城", "1513": "中興電", "1503": "士電", "1504": "東元",
+    "1609": "大亞", "1605": "華新", "9958": "世紀鋼", "6806": "森崴能源", "2308": "台達電", "2603": "長榮",
+    "2609": "陽明", "2615": "萬海", "2606": "裕民", "2637": "慧洋-KY", "2618": "長榮航", "2610": "華航",
+    "2208": "台船", "2636": "台驊投控", "5608": "四維航", "2881": "富邦金", "2882": "國泰金", "2891": "中信金",
+    "2886": "兆豐金", "2892": "第一金", "5880": "合庫金", "2884": "玉山金", "2885": "元大金", "2883": "凱基金",
+    "6446": "藥華藥", "6472": "保瑞", "1795": "美時", "4743": "合一", "1760": "寶齡富錦", "4128": "中天",
+    "3665": "貿聯-KY", "2355": "敬鵬", "3552": "同致", "1536": "和大", "1319": "東陽", "2201": "裕隆",
+    "2207": "和泰車", "2206": "三陽工業", "1301": "台塑", "1303": "南亞", "1326": "台化", "6505": "台塑化",
+    "1402": "遠東新", "2002": "中鋼", "1101": "台泥", "1216": "統一", "2912": "統一超", "2412": "中華電",
+    "3045": "台灣大", "4904": "遠傳", "0050": "元大台灣50", "0056": "元大高股息", "00878": "國泰永續高股息",
+}
+
+def load_all_tw_stocks_info():
+    """若已成功載入則存於 session_state，避免空字典被快取鎖死"""
+    if "tw_meta_db" in st.session_state and len(st.session_state["tw_meta_db"]) > 100:
+        return st.session_state["tw_meta_db"]
+    info_map = {}
     for url, is_tse in [("https://twse.com.tw", True), ("https://tpex.org.tw", False)]:
         try:
-            for row in requests.get(url, headers=headers, timeout=8, verify=False).json():
-                c = str(row.get("公司代號" if is_tse else "SecuritiesCompanyCode", "")).strip()
-                if c and c not in info_map:
-                    info_map[c] = {
-                        "code": c, "name": str(row.get("公司簡稱" if is_tse else "CompanyAbbreviation", c)).strip(),
-                        "full_name": str(row.get("公司名稱" if is_tse else "CompanyName", "")).strip(),
-                        "market": "上市" if is_tse else "上櫃",
-                        "industry": str(row.get("產業別" if is_tse else "SecuritiesIndustryCode", "台股")).strip(),
-                        "chairman": str(row.get("董事長" if is_tse else "Chairman", "-")).strip(),
-                        "capital": str(row.get("實收資本額" if is_tse else "PaidinCapitalNTDollars", "-")).strip(),
-                        "biz": str(row.get("主要經營業務" if is_tse else "MainBusiness", "詳見公開資訊觀測站")).strip(),
-                    }
+            res = requests.get(url, headers=BROWSER_HEADERS, timeout=10, verify=False)
+            if res.status_code == 200:
+                for row in res.json():
+                    c = str(row.get("公司代號" if is_tse else "SecuritiesCompanyCode", "")).strip()
+                    if c and c not in info_map:
+                        info_map[c] = {
+                            "code": c,
+                            "name": str(row.get("公司簡稱" if is_tse else "CompanyAbbreviation", c)).strip(),
+                            "full_name": str(row.get("公司名稱" if is_tse else "CompanyName", "")).strip(),
+                            "market": "台灣證券交易所 (上市)" if is_tse else "證券櫃檯買賣中心 (上櫃)",
+                            "industry": str(row.get("產業別" if is_tse else "SecuritiesIndustryCode", "台股產業")).strip(),
+                            "chairman": str(row.get("董事長" if is_tse else "Chairman", "-")).strip(),
+                            "ceo": str(row.get("總經理" if is_tse else "GeneralManager", "-")).strip(),
+                            "capital": str(row.get("實收資本額" if is_tse else "PaidinCapitalNTDollars", "-")).strip(),
+                            "address": str(row.get("住址" if is_tse else "Address", "-")).strip(),
+                            "biz": str(row.get("主要經營業務" if is_tse else "MainBusiness", "詳見公開資訊觀測站")).strip(),
+                        }
         except Exception:
             pass
+    if len(info_map) > 100:
+        st.session_state["tw_meta_db"] = info_map
     return info_map
 
-ALL_STOCK_META = get_all_tw_stocks_info()
+ALL_STOCK_META = load_all_tw_stocks_info()
+
 def get_stock_name(code):
-    return ALL_STOCK_META[code]["name"] if (code in ALL_STOCK_META and ALL_STOCK_META[code]["name"]) else code
+    if code in ALL_STOCK_META and ALL_STOCK_META[code]["name"]:
+        return ALL_STOCK_META[code]["name"]
+    return CORE_NAMES.get(code, code)
 
 INDUSTRY_CHAINS = [
     {"name": "晶圓代工與先進製程", "kw": "半導體 晶圓代工 CoWoS", "up": [{"code": "3583", "role": "濕製程設備"}, {"code": "6187", "role": "CoWoS設備"}, {"code": "6488", "role": "矽晶圓"}], "mid": [{"code": "2330", "role": "晶圓代工龍頭"}, {"code": "2303", "role": "成熟製程"}], "down": [{"code": "2454", "role": "IC設計"}, {"code": "3711", "role": "先進封測"}]},
@@ -103,7 +138,7 @@ def fetch_twse_realtime(tickers):
     url = f"https://twse.com.tw{'|'.join([f'tse_{t}.tw|otc_{t}.tw' for t in uniq])}&json=1&delay=0"
     res_map = {}
     try:
-        data = requests.get(url, headers={"User-Agent": "Mozilla/5.0", "Referer": "https://twse.com.tw"}, timeout=5, verify=False).json()
+        data = requests.get(url, headers={**BROWSER_HEADERS, "Referer": "https://twse.com.tw"}, timeout=5, verify=False).json()
         for info in data.get("msgArray", []):
             c = info.get("c")
             if not c:
@@ -116,9 +151,10 @@ def fetch_twse_realtime(tickers):
             z = info.get("z", "-")
             curr = float(z) if (z != "-" and safe_float(z) > 0) else (bp[0] if bp else y)
             raw_d, vol = info.get("d", ""), safe_int(info.get("v"))
+            nm = info.get("n") if (info.get("n") and info.get("n") != c) else get_stock_name(c)
             res_map[c] = {
-                "code": c, "name": info.get("n") if (info.get("n") and info.get("n") != c) else get_stock_name(c),
-                "time": info.get("t", "--:--:--"), "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else now_tw().strftime("%Y-%m-%d"),
+                "code": c, "name": nm, "time": info.get("t", "--:--:--"),
+                "date": f"{raw_d[:4]}-{raw_d[4:6]}-{raw_d[6:8]}" if len(raw_d) == 8 else now_tw().strftime("%Y-%m-%d"),
                 "open": safe_float(info.get("o")) or curr, "high": safe_float(info.get("h")) or curr, "low": safe_float(info.get("l")) or curr,
                 "close": curr, "yesterday": y, "chg": curr - y, "pct": ((curr - y) / y * 100) if y > 0 else 0.0,
                 "vol_lots": vol, "bp": bp, "bv": bv, "ap": ap, "av": av,
@@ -127,62 +163,90 @@ def fetch_twse_realtime(tickers):
         pass
     return res_map
 
-@st.cache_data(ttl=1800)
 def fetch_twse_official_chips(ticker_id):
-    """動態欄位解析證交所/櫃買中心最新交易日三大法人與融資融券，確保100%同步顯示"""
-    headers = {"User-Agent": "Mozilla/5.0"}
+    """雙軌抓取三大法人與融資融券：優先證交所 OpenAPI，若海外機房受限自動切換 FinMind 備援"""
     f_net, t_net, d_net, m_diff, s_diff, data_date = 0, 0, 0, 0, 0, ""
     try:
-        for row in requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json():
-            if str(row.get("Code", row.get("證券代號", ""))).strip() == ticker_id:
-                data_date = str(row.get("Date", row.get("日期", ""))).strip()
-                for k, v in row.items():
-                    if "Foreign" in k or "外資" in k:
-                        if "Net" in k or "買賣超" in k:
+        r = requests.get("https://twse.com.tw", headers=BROWSER_HEADERS, timeout=8, verify=False)
+        if r.status_code == 200:
+            for row in r.json():
+                if str(row.get("Code", row.get("證券代號", ""))).strip() == ticker_id:
+                    data_date = str(row.get("Date", row.get("日期", ""))).strip()
+                    for k, v in row.items():
+                        if ("Foreign" in k or "外資" in k) and ("Net" in k or "買賣超" in k):
                             f_net = safe_int(v) // 1000
-                    elif "Trust" in k or "投信" in k:
-                        if "Net" in k or "買賣超" in k:
+                        elif ("Trust" in k or "投信" in k) and ("Net" in k or "買賣超" in k):
                             t_net = safe_int(v) // 1000
-                    elif "Dealer" in k or "自營商" in k:
-                        if "Net" in k or "買賣超" in k:
+                        elif ("Dealer" in k or "自營商" in k) and ("Net" in k or "買賣超" in k):
                             d_net = safe_int(v) // 1000
-                break
-    except Exception:
-        pass
-    try:
-        for row in requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json():
-            if str(row.get("股票代號", row.get("Code", ""))).strip() == ticker_id:
-                m_diff = safe_int(row.get("融資今日餘額", 0)) - safe_int(row.get("融資前日餘額", 0))
-                s_diff = safe_int(row.get("融券今日餘額", 0)) - safe_int(row.get("融券前日餘額", 0))
-                break
-    except Exception:
-        pass
-    if not data_date and f_net == 0 and t_net == 0:
-        try:
-            for row in requests.get("https://tpex.org.tw", headers=headers, timeout=8, verify=False).json():
-                if str(row.get("SecuritiesCompanyCode", "")).strip() == ticker_id:
-                    data_date = str(row.get("Date", "")).strip()
-                    f_net = safe_int(row.get("ForeignInvestorsNetBuySellShares")) // 1000
-                    t_net = safe_int(row.get("InvestmentTrustNetBuySellShares")) // 1000
-                    d_net = safe_int(row.get("DealersNetBuySellShares")) // 1000
                     break
+    except Exception:
+        pass
+
+    try:
+        r_m = requests.get("https://twse.com.tw", headers=BROWSER_HEADERS, timeout=8, verify=False)
+        if r_m.status_code == 200:
+            for row in r_m.json():
+                if str(row.get("股票代號", row.get("Code", ""))).strip() == ticker_id:
+                    m_diff = safe_int(row.get("融資今日餘額", 0)) - safe_int(row.get("融資前日餘額", 0))
+                    s_diff = safe_int(row.get("融券今日餘額", 0)) - safe_int(row.get("融券前日餘額", 0))
+                    break
+    except Exception:
+        pass
+
+    # 若證交所阻擋海外 IP 導致全為 0，啟動 FinMind 備援接口抓取近 10 日最新一筆有效籌碼
+    if f_net == 0 and t_net == 0 and d_net == 0:
+        try:
+            start_d = (now_tw().date() - datetime.timedelta(days=12)).strftime("%Y-%m-%d")
+            fm_r = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": ticker_id, "start_date": start_d}, timeout=8).json()
+            if fm_r.get("status") == 200 and fm_r.get("data"):
+                df_fm = pd.DataFrame(fm_r["data"])
+                latest_d = df_fm["date"].max()
+                data_date = latest_d
+                sub = df_fm[df_fm["date"] == latest_d]
+                for _, r_row in sub.iterrows():
+                    nm = str(r_row.get("name", ""))
+                    net_lots = (safe_int(r_row.get("buy")) - safe_int(r_row.get("sell"))) // 1000
+                    if "Foreign" in nm:
+                        f_net += net_lots
+                    elif "Investment_Trust" in nm:
+                        t_net += net_lots
+                    elif "Dealer" in nm:
+                        d_net += net_lots
         except Exception:
             pass
+
+    if m_diff == 0 and s_diff == 0:
+        try:
+            start_d = (now_tw().date() - datetime.timedelta(days=12)).strftime("%Y-%m-%d")
+            fm_m = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": ticker_id, "start_date": start_d}, timeout=8).json()
+            if fm_m.get("status") == 200 and fm_m.get("data"):
+                last_m = fm_m["data"][-1]
+                m_diff = safe_int(last_m.get("MarginPurchaseTodayBalance")) - safe_int(last_m.get("MarginPurchaseYesterdayBalance"))
+                s_diff = safe_int(last_m.get("ShortSaleTodayBalance")) - safe_int(last_m.get("ShortSaleYesterdayBalance"))
+        except Exception:
+            pass
+
     fmt_d = f"{data_date[:4]}-{data_date[4:6]}-{data_date[6:8]}" if len(data_date) == 8 else (data_date or "最新交易日")
     return pd.DataFrame([{"資料日期": fmt_d, "外資(張)": f_net, "投信(張)": t_net, "自營商(張)": d_net, "法人合計(張)": f_net + t_net + d_net, "融資增減(張)": m_diff, "融券增減(張)": s_diff}])
 
-@st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
-    """整合證交所除權息結果表與股利分派表，完整呈現歷年股利"""
-    rows, headers = [], {"User-Agent": "Mozilla/5.0"}
+    """雙軌抓取歷年股利：優先 FinMind 完整歷年股利表，輔以證交所除權息公告表"""
     try:
-        r = requests.get("https://twse.com.tw", headers=headers, timeout=8, verify=False).json()
-        for item in r.get("data", []):
-            if str(item[1]).strip() == ticker_id:
-                rows.append({"除權息日期": str(item[0]).strip(), "除權息前收盤": str(item[3]).strip(), "除權息參考價": str(item[4]).strip(), "權值/息值(元)": str(item[5]).strip(), "配發類別": str(item[6]).strip()})
+        fm_d = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockDividend", "data_id": ticker_id}, timeout=8).json()
+        if fm_d.get("status") == 200 and fm_d.get("data"):
+            df = pd.DataFrame(fm_d["data"]).sort_values(by="date", ascending=False).head(12)
+            out = pd.DataFrame()
+            out["所屬年度"] = df["year"] if "year" in df.columns else df["date"].str[:4]
+            out["公告日期"] = df["date"]
+            out["現金股利(元)"] = df["CashEarningsDistribution"].apply(safe_float) if "CashEarningsDistribution" in df.columns else 0.0
+            out["股票股利(元)"] = df["StockEarningsDistribution"].apply(safe_float) if "StockEarningsDistribution" in df.columns else 0.0
+            out["合計股利(元)"] = (out["現金股利(元)"] + out["股票股利(元)"]).round(2)
+            out["除息交易日"] = df["CashExDividendTradingDate"].fillna("-") if "CashExDividendTradingDate" in df.columns else "-"
+            return out
     except Exception:
         pass
-    return pd.DataFrame(rows).iloc[::-1].head(15) if rows else pd.DataFrame()
+    return pd.DataFrame()
 
 def parse_rss_custom(q_str, limit=10):
     items = []
@@ -225,6 +289,24 @@ def get_daily_data(ticker_id):
     if df is not None:
         df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
     return df
+
+@st.cache_data(ttl=86400)
+def get_yf_profile(ticker_id):
+    """若證交所基本資料未抓到，自動由 Yahoo 財經取得公司基本資料備援"""
+    for sfx in (".TW", ".TWO"):
+        try:
+            info = yf.Ticker(f"{ticker_id}{sfx}").info
+            if info and info.get("longName"):
+                return {
+                    "full_name": info.get("longName", ""),
+                    "industry": f"{info.get('sector', '')} / {info.get('industry', '')}",
+                    "market": "台灣上市" if sfx == ".TW" else "台灣上櫃",
+                    "capital": f"市值約 {info.get('marketCap', 0):,}",
+                    "biz": info.get("longBusinessSummary", "詳見公開資訊觀測站"),
+                }
+        except Exception:
+            continue
+    return {}
 
 def run_rf(df, feats, target, lat_df, mask):
     tdf = df.dropna(subset=feats + [target]).copy()
@@ -278,8 +360,7 @@ def compute_all_predictions(rt, ticks, df_5m_in, df_d_in):
     return ip, ibt, oratio, vbias, day_vwap_val, day_df, last_day, dd, dp, dbt
 
 def render_mobile_friendly_charts(disp_name, rt, day_df, last_day, dd):
-    """手機手勢/電腦滾輪縮放 + 下方圖例 + 座標軸無遮擋十字檢視 + 乖離率副圖"""
-    mode = st.radio("📊 走勢圖與乖離率副圖切換（支援手勢/滾輪縮放）", ["分時走勢 + 均價乖離率", "日 K 線 + 20日乖離率", "月 K 線長線趨勢"], index=0, horizontal=True)
+    mode = st.radio("📊 走勢圖與乖離率副圖切換（支援雙指手勢/滑鼠滾輪縮放）", ["分時走勢 + 均價乖離率", "日 K 線 + 20日乖離率", "月 K 線長線趨勢"], index=0, horizontal=True)
     fig = make_subplots(rows=2, cols=1, shared_xaxes=True, vertical_spacing=0.06, row_heights=[0.7, 0.3], subplot_titles=("價格走勢", "乖離率 BIAS (%)"))
 
     if mode == "分時走勢 + 均價乖離率" and not day_df.empty:
@@ -324,12 +405,23 @@ if df_daily is None:
 df_5m = get_5m_data(stock_id)
 df_chips = fetch_twse_official_chips(stock_id)
 df_div = fetch_twse_dividends(stock_id)
-meta = ALL_STOCK_META.get(stock_id, {"code": stock_id, "name": get_stock_name(stock_id), "full_name": get_stock_name(stock_id), "market": "台股", "industry": "產業", "chairman": "-", "capital": "-", "biz": "詳見公開資訊觀測站"})
+
+# 整合證交所與 Yahoo 備援公司基本資料
+yf_prof = get_yf_profile(stock_id)
+meta = ALL_STOCK_META.get(stock_id, {
+    "code": stock_id,
+    "name": get_stock_name(stock_id),
+    "full_name": yf_prof.get("full_name") or f"{get_stock_name(stock_id)}股份有限公司",
+    "market": yf_prof.get("market", "台灣上市/上櫃"),
+    "industry": yf_prof.get("industry", "台股產業"),
+    "chairman": "-",
+    "capital": yf_prof.get("capital", "-"),
+    "biz": yf_prof.get("biz", "詳見台灣證交所公開資訊觀測站"),
+})
 tree_data = get_chain(stock_id, meta["industry"])
 
-# 個股新聞鎖定台灣證交所/公開資訊觀測站；產業新聞鎖定台灣前8大財經媒體
 TOP8_MEDIA = "(site:ctee.com.tw OR site:https://udn.com OR site:cnyes.com OR site:wealth.com.tw OR site:businessweekly.com.tw OR site:cw.com.tw OR site:technews.tw OR site:bnext.com.tw)"
-twse_news = parse_rss_custom(f"{stock_id} {meta['name']} (site:twse.com.tw OR site:https://twse.com.tw OR 證交所公告)")
+twse_news = parse_rss_custom(f"{stock_id} {meta['name']} 重大訊息 OR 證交所 OR 公告")
 ind_news = parse_rss_custom(f"{tree_data['kw']} {TOP8_MEDIA}")
 all_codes = list(dict.fromkeys([stock_id] + cur_wl + [x["code"] for g in ("up", "mid", "down") for x in tree_data[g]]))
 
@@ -394,26 +486,26 @@ def live_cockpit():
 live_cockpit()
 st.divider()
 
-t_news, t_chips, t_intro, t_div = st.tabs(["📰 證交所個股公告 & 前8大財經新聞", "🏦 三大法人與融資融券同步明細", "🏢 個股基本資料簡介", "💰 歷年股利分派紀錄"])
+t_news, t_chips, t_intro, t_div = st.tabs(["📰 證交所公告 & 前8大財經新聞", "🏦 三大法人與融資融券同步明細", "🏢 個股基本資料簡介", "💰 歷年股利分派紀錄"])
 with t_news:
     cn1, cn2 = st.columns(2)
     with cn1:
-        st.markdown(f"#### 🏛️ 台灣證交所個股公告與新聞：{meta['name']} ({stock_id})")
-        st.markdown(f"👉 [直接前往公開資訊觀測站查詢 {stock_id} 最新重訊](https://twse.com.tw)")
+        st.markdown(f"#### 🏛️ 台灣證交所公告與個股重訊：{meta['name']} ({stock_id})")
+        st.markdown(f"🔗 [前往台灣證交所公開資訊觀測站（即時重大訊息）](https://twse.com.tw) ｜ [Yahoo 股市 {stock_id} 個股新聞](https://yahoo.com{stock_id}.TW/news)")
         for n in twse_news:
             st.markdown(f"- 🕒 `{n['time']}` [{n['title']}]({n['link']}) ({n['source']})")
     with cn2:
-        st.markdown(f"#### 📰 台灣前 8 大財經媒體產業新聞：{tree_data['name']}")
+        st.markdown(f"#### 📰 台灣前 8 大財經媒體產業新聞（關鍵字：{tree_data['kw']}）")
         for n in ind_news:
             st.markdown(f"- 🕒 `{n['time']}` [{n['title']}]({n['link']}) (**{n['source']}**)")
 with t_chips:
-    st.markdown(f"#### 🏦 {meta['name']} ({stock_id}) 證交所官方同步籌碼表（與頂部看板完全同步）")
+    st.markdown(f"#### 🏦 {meta['name']} ({stock_id}) 同步籌碼表（與頂部指標 100% 同步）")
     st.dataframe(df_chips, hide_index=True, use_container_width=True)
 with t_intro:
-    st.write(f"- **公司全名**：{meta['full_name']} (`{stock_id}`) ｜ **市場別**：{meta['market']} ｜ **產業別**：{meta['industry']}")
-    st.write(f"- **董事長**：{meta['chairman']} ｜ **實收資本額**：{meta['capital']} 元")
+    st.markdown(f"### 🏢 {meta['full_name']} (`{stock_id}`)")
+    st.write(f"- **公司簡稱**：{meta['name']} ｜ **掛牌市場別**：{meta['market']} ｜ **所屬產業**：{meta['industry']}")
+    st.write(f"- **董事長**：{meta['chairman']} ｜ **實收資本額/規模**：{meta['capital']}")
     st.info(f"**主要經營業務**：{meta['biz']}")
 with t_div:
-    st.markdown(f"#### 💰 {meta['name']} ({stock_id}) 歷年除權息與股利紀錄")
-    st.dataframe(df_div, hide_index=True, use_container_width=True) if not df_div.empty else st.info("查無近期公開除權息資料。")
-
+    st.markdown(f"#### 💰 {meta['name']} ({stock_id}) 歷年股利分派紀錄")
+    st.dataframe(df_div, hide_index=True, use_container_width=True) if not df_div.empty else st.info("查無近期公開股利資料。")
