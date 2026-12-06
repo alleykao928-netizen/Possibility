@@ -258,6 +258,45 @@ def get_yf_profile(ticker_id):
         except Exception:
             continue
     return {}
+@st.cache_data(ttl=3600)
+def fetch_twse_dividends(ticker_id):
+    for sfx in (".TW", ".TWO"):
+        try:
+            divs = yf.Ticker(f"{ticker_id}{sfx}").dividends
+            if divs is not None and not divs.empty:
+                df_d = divs.reset_index()
+                df_d.columns = ["除息日期", "現金股利(元)"]
+                df_d["所屬年度"] = pd.to_datetime(df_d["除息日期"]).dt.year.astype(str)
+                df_d["除息日期"] = pd.to_datetime(df_d["除息日期"]).dt.strftime("%Y-%m-%d")
+                df_d["現金股利(元)"] = df_d["現金股利(元)"].round(2)
+                return df_d[["所屬年度", "除息日期", "現金股利(元)"]].iloc[::-1].head(15)
+        except Exception:
+            continue
+    return pd.DataFrame()
+
+def yf_clean(ticker_id, **kwargs):
+    for sfx in (".TW", ".TWO"):
+        try:
+            df = yf.download(f"{ticker_id}{sfx}", progress=False, **kwargs)
+            if df is not None and not df.empty:
+                if isinstance(df.columns, pd.MultiIndex):
+                    df.columns = df.columns.get_level_values(0)
+                return df.reset_index()
+        except Exception:
+            continue
+    return None
+
+@st.cache_data(ttl=600)
+def get_5m_data(ticker_id):
+    return yf_clean(ticker_id, period="60d", interval="5m")
+
+@st.cache_data(ttl=900)
+def get_daily_data(ticker_id):
+    end = now_tw().date() + datetime.timedelta(days=1)
+    df = yf_clean(ticker_id, start=end - datetime.timedelta(days=730), end=end)
+    if df is not None:
+        df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
+    return df
 
 def run_rf(df, feats, target, lat_df, mask):
     tdf = df.dropna(subset=feats + [target]).copy()
