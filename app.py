@@ -60,7 +60,7 @@ def load_all_tw_stocks_info():
     if "tw_meta_db" in st.session_state and len(st.session_state["tw_meta_db"]) > 100:
         return st.session_state["tw_meta_db"]
     info_map = {}
-    for url, is_tse in [("https://twse.com.tw", True), ("https://tpex.org.tw", False)]:
+  for url, is_tse in [("https://twse.com.tw", True), ("https://tpex.org.tw", False)]:
         try:
             res = requests.get(url, headers=BROWSER_HEADERS, timeout=10, verify=False)
             if res.status_code == 200:
@@ -134,11 +134,11 @@ big_lots = st.sidebar.number_input("外盤大單門檻 (張)", 5, 5000, 50, 10)
 stock_id = st.session_state["active_stock"]
 
 def fetch_twse_realtime(tickers):
-    uniq = list(dict.fromkeys([t.strip() for t in tickers if t.strip()]))
-    url = f"https://twse.com.tw{'|'.join([f'tse_{t}.tw|otc_{t}.tw' for t in uniq])}&json=1&delay=0"
-    res_map = {}
-    try:
-        data = requests.get(url, headers={**BROWSER_HEADERS, "Referer": "https://twse.com.tw"}, timeout=5, verify=False).json()
+  uniq = list(dict.fromkeys([t.strip() for t in tickers if t.strip()]))
+  url = f"https://twse.com.tw{'|'.join([f'tse_{t}.tw|otc_{t}.tw' for t in uniq])}&json=1&delay=0"
+  res_map = {}
+  try:
+      data = requests.get(url, headers={**BROWSER_HEADERS, "Referer": "https://twse.com.tw"}, timeout=5, verify=False).json()
         for info in data.get("msgArray", []):
             c = info.get("c")
             if not c:
@@ -164,71 +164,38 @@ def fetch_twse_realtime(tickers):
     return res_map
 
 def fetch_twse_official_chips(ticker_id):
-    """雙軌抓取三大法人與融資融券：優先證交所 OpenAPI，若海外機房受限自動切換 FinMind 備援"""
     f_net, t_net, d_net, m_diff, s_diff, data_date = 0, 0, 0, 0, 0, ""
+    fm_url = "https://finmindtrade.com"
+    start_d = (now_tw().date() - datetime.timedelta(days=12)).strftime("%Y-%m-%d")
     try:
-        r = requests.get("https://twse.com.tw", headers=BROWSER_HEADERS, timeout=8, verify=False)
-        if r.status_code == 200:
-            for row in r.json():
-                if str(row.get("Code", row.get("證券代號", ""))).strip() == ticker_id:
-                    data_date = str(row.get("Date", row.get("日期", ""))).strip()
-                    for k, v in row.items():
-                        if ("Foreign" in k or "外資" in k) and ("Net" in k or "買賣超" in k):
-                            f_net = safe_int(v) // 1000
-                        elif ("Trust" in k or "投信" in k) and ("Net" in k or "買賣超" in k):
-                            t_net = safe_int(v) // 1000
-                        elif ("Dealer" in k or "自營商" in k) and ("Net" in k or "買賣超" in k):
-                            d_net = safe_int(v) // 1000
-                    break
+        fm_r = requests.get(fm_url, params={"dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": ticker_id, "start_date": start_d}, timeout=8).json()
+        if fm_r.get("status") == 200 and fm_r.get("data"):
+            df_fm = pd.DataFrame(fm_r["data"])
+            latest_d = df_fm["date"].max()
+            data_date = latest_d
+            sub = df_fm[df_fm["date"] == latest_d]
+            for _, r_row in sub.iterrows():
+                nm = str(r_row.get("name", ""))
+                net_lots = (safe_int(r_row.get("buy")) - safe_int(r_row.get("sell"))) // 1000
+                if "Foreign" in nm:
+                    f_net += net_lots
+                elif "Investment_Trust" in nm:
+                    t_net += net_lots
+                elif "Dealer" in nm:
+                    d_net += net_lots
     except Exception:
         pass
 
     try:
-        r_m = requests.get("https://twse.com.tw", headers=BROWSER_HEADERS, timeout=8, verify=False)
-        if r_m.status_code == 200:
-            for row in r_m.json():
-                if str(row.get("股票代號", row.get("Code", ""))).strip() == ticker_id:
-                    m_diff = safe_int(row.get("融資今日餘額", 0)) - safe_int(row.get("融資前日餘額", 0))
-                    s_diff = safe_int(row.get("融券今日餘額", 0)) - safe_int(row.get("融券前日餘額", 0))
-                    break
+        fm_m = requests.get(fm_url, params={"dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": ticker_id, "start_date": start_d}, timeout=8).json()
+        if fm_m.get("status") == 200 and fm_m.get("data"):
+            last_m = fm_m["data"][-1]
+            m_diff = safe_int(last_m.get("MarginPurchaseTodayBalance")) - safe_int(last_m.get("MarginPurchaseYesterdayBalance"))
+            s_diff = safe_int(last_m.get("ShortSaleTodayBalance")) - safe_int(last_m.get("ShortSaleYesterdayBalance"))
     except Exception:
         pass
 
-    # 若證交所阻擋海外 IP 導致全為 0，啟動 FinMind 備援接口抓取近 10 日最新一筆有效籌碼
-    if f_net == 0 and t_net == 0 and d_net == 0:
-        try:
-            start_d = (now_tw().date() - datetime.timedelta(days=12)).strftime("%Y-%m-%d")
-            fm_r = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockInstitutionalInvestorsBuySell", "data_id": ticker_id, "start_date": start_d}, timeout=8).json()
-            if fm_r.get("status") == 200 and fm_r.get("data"):
-                df_fm = pd.DataFrame(fm_r["data"])
-                latest_d = df_fm["date"].max()
-                data_date = latest_d
-                sub = df_fm[df_fm["date"] == latest_d]
-                for _, r_row in sub.iterrows():
-                    nm = str(r_row.get("name", ""))
-                    net_lots = (safe_int(r_row.get("buy")) - safe_int(r_row.get("sell"))) // 1000
-                    if "Foreign" in nm:
-                        f_net += net_lots
-                    elif "Investment_Trust" in nm:
-                        t_net += net_lots
-                    elif "Dealer" in nm:
-                        d_net += net_lots
-        except Exception:
-            pass
-
-    if m_diff == 0 and s_diff == 0:
-        try:
-            start_d = (now_tw().date() - datetime.timedelta(days=12)).strftime("%Y-%m-%d")
-            fm_m = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockMarginPurchaseShortSale", "data_id": ticker_id, "start_date": start_d}, timeout=8).json()
-            if fm_m.get("status") == 200 and fm_m.get("data"):
-                last_m = fm_m["data"][-1]
-                m_diff = safe_int(last_m.get("MarginPurchaseTodayBalance")) - safe_int(last_m.get("MarginPurchaseYesterdayBalance"))
-                s_diff = safe_int(last_m.get("ShortSaleTodayBalance")) - safe_int(last_m.get("ShortSaleYesterdayBalance"))
-        except Exception:
-            pass
-
-    fmt_d = f"{data_date[:4]}-{data_date[4:6]}-{data_date[6:8]}" if len(data_date) == 8 else (data_date or "最新交易日")
-    return pd.DataFrame([{"資料日期": fmt_d, "外資(張)": f_net, "投信(張)": t_net, "自營商(張)": d_net, "法人合計(張)": f_net + t_net + d_net, "融資增減(張)": m_diff, "融券增減(張)": s_diff}])
+    return pd.DataFrame([{"資料日期": data_date or "最新交易日", "外資(張)": f_net, "投信(張)": t_net, "自營商(張)": d_net, "法人合計(張)": f_net + t_net + d_net, "融資增減(張)": m_diff, "融券增減(張)": s_diff}])
 
 @st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
@@ -271,24 +238,8 @@ def get_daily_data(ticker_id):
         df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
     return df
 
-    """改用全球穩定不封鎖的 Yahoo Finance 除息數據，精準計算歷年股利"""
-    for sfx in (".TW", ".TWO"):
-        try:
-            divs = yf.Ticker(f"{ticker_id}{sfx}").dividends
-            if divs is not None and not divs.empty:
-                df_d = divs.reset_index()
-                df_d.columns = ["除息日期", "現金股利(元)"]
-                df_d["所屬年度"] = pd.to_datetime(df_d["除息日期"]).dt.year.astype(str)
-                df_d["除息日期"] = pd.to_datetime(df_d["除息日期"]).dt.strftime("%Y-%m-%d")
-                df_d["現金股利(元)"] = df_d["現金股利(元)"].round(2)
-                return df_d[["所屬年度", "除息日期", "現金股利(元)"]].iloc[::-1].head(15)
-        except Exception:
-            continue
-    return pd.DataFrame()
-
 @st.cache_data(ttl=86400)
 def get_yf_profile(ticker_id):
-    """直接解析 Yahoo 奇摩股市繁體中文公司資料頁，取得完整中文簡介與董監事"""
     for sfx in (".TW", ".TWO"):
         try:
             url = f"https://yahoo.com{ticker_id}{sfx}/profile"
@@ -310,22 +261,6 @@ def get_yf_profile(ticker_id):
                         "capital": kv.get("實收資本額", "-"),
                         "biz": kv.get("主要經營業務", "詳見公開資訊觀測站"),
                     }
-        except Exception:
-            continue
-    return {}
-
-    """若證交所基本資料未抓到，自動由 Yahoo 財經取得公司基本資料備援"""
-    for sfx in (".TW", ".TWO"):
-        try:
-            info = yf.Ticker(f"{ticker_id}{sfx}").info
-            if info and info.get("longName"):
-                return {
-                    "full_name": info.get("longName", ""),
-                    "industry": f"{info.get('sector', '')} / {info.get('industry', '')}",
-                    "market": "台灣上市" if sfx == ".TW" else "台灣上櫃",
-                    "capital": f"市值約 {info.get('marketCap', 0):,}",
-                    "biz": info.get("longBusinessSummary", "詳見公開資訊觀測站"),
-                }
         except Exception:
             continue
     return {}
@@ -442,9 +377,26 @@ meta = ALL_STOCK_META.get(stock_id, {
 })
 tree_data = get_chain(stock_id, meta["industry"])
 
+def parse_rss_custom(q_str, limit=10):
+    items = []
+    try:
+        url = f"https://google.com{urllib.parse.quote(q_str)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
+        root = ET.fromstring(requests.get(url, timeout=6).content)
+        for it in root.findall(".//item"):
+            raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
+            try:
+                dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
+                ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
+            except Exception:
+                ts, tf = 0, raw_t
+            items.append({"title": it.find("title").text, "link": it.find("link").text, "source": it.find("source").text if it.find("source") is not None else "財經媒體", "time": tf, "ts": ts})
+        items.sort(key=lambda x: x["ts"], reverse=True)
+    except Exception:
+        pass
+    return items[:limit]
+
 @st.cache_data(ttl=900)
 def fetch_stock_direct_news(ticker_id, stock_name):
-    """直接抓取 Yahoo 奇摩股市個股官方 RSS，提供免轉址直達新聞連結"""
     items = []
     for sfx in (".TW", ".TWO"):
         try:
@@ -457,13 +409,7 @@ def fetch_stock_direct_news(ticker_id, stock_name):
                     ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
                 except Exception:
                     ts, tf = 0, raw_t
-                items.append({
-                    "title": it.find("title").text,
-                    "link": it.find("link").text,
-                    "source": "Yahoo奇摩股市",
-                    "time": tf,
-                    "ts": ts,
-                })
+                items.append({"title": it.find("title").text, "link": it.find("link").text, "source": "Yahoo奇摩股市", "time": tf, "ts": ts})
             if items:
                 break
         except Exception:
@@ -473,7 +419,6 @@ def fetch_stock_direct_news(ticker_id, stock_name):
 
 @st.cache_data(ttl=900)
 def fetch_industry_top8_news(kw_str):
-    """優先串接鉅亨網(Anue)結構化關鍵字新聞API，並結合台灣前8大財經媒體檢索"""
     items = []
     first_kw = kw_str.split()[0] if kw_str else "台股"
     try:
@@ -483,13 +428,7 @@ def fetch_industry_top8_news(kw_str):
             ts = row.get("publishAt", 0)
             tf = datetime.datetime.fromtimestamp(ts, TZ_TW).strftime("%Y-%m-%d %H:%M") if ts else ""
             nid = row.get("newsId")
-            items.append({
-                "title": row.get("title", ""),
-                "link": f"https://cnyes.com{nid}",
-                "source": "鉅亨網 Anue",
-                "time": tf,
-                "ts": ts,
-            })
+            items.append({"title": row.get("title", ""), "link": f"https://cnyes.com{nid}", "source": "鉅亨網 Anue", "time": tf, "ts": ts})
     except Exception:
         pass
     if len(items) < 5:
