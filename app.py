@@ -232,7 +232,6 @@ def fetch_twse_official_chips(ticker_id):
 
 @st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
-    def yf_clean(ticker_id, **kwargs):
 def yf_clean(ticker_id, **kwargs):
     for sfx in (".TW", ".TWO"):
         try:
