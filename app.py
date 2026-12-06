@@ -232,6 +232,30 @@ def fetch_twse_official_chips(ticker_id):
 
 @st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
+    def yf_clean(ticker_id, **kwargs):
+    for sfx in (".TW", ".TWO"):
+        try:
+            df = yf.download(f"{ticker_id}{sfx}", progress=False, **kwargs)
+            if df is not None and not df.empty:
+                if isinstance(df.columns, pd.MultiIndex):
+                    df.columns = df.columns.get_level_values(0)
+                return df.reset_index()
+        except Exception:
+            continue
+    return None
+
+@st.cache_data(ttl=600)
+def get_5m_data(ticker_id):
+    return yf_clean(ticker_id, period="60d", interval="5m")
+
+@st.cache_data(ttl=900)
+def get_daily_data(ticker_id):
+    end = now_tw().date() + datetime.timedelta(days=1)
+    df = yf_clean(ticker_id, start=end - datetime.timedelta(days=730), end=end)
+    if df is not None:
+        df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
+    return df
+
     """改用全球穩定不封鎖的 Yahoo Finance 除息數據，精準計算歷年股利"""
     for sfx in (".TW", ".TWO"):
         try:
