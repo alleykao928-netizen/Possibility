@@ -232,7 +232,22 @@ def fetch_twse_official_chips(ticker_id):
 
 @st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
+    for sfx in (".TW", ".TWO"):
+        try:
+            divs = yf.Ticker(f"{ticker_id}{sfx}").dividends
+            if divs is not None and not divs.empty:
+                df_d = divs.reset_index()
+                df_d.columns = ["除息日期", "現金股利(元)"]
+                df_d["所屬年度"] = pd.to_datetime(df_d["除息日期"]).dt.year.astype(str)
+                df_d["除息日期"] = pd.to_datetime(df_d["除息日期"]).dt.strftime("%Y-%m-%d")
+                df_d["現金股利(元)"] = df_d["現金股利(元)"].round(2)
+                return df_d[["所屬年度", "除息日期", "現金股利(元)"]].iloc[::-1].head(15)
+        except Exception:
+            continue
+    return pd.DataFrame()
+
 def yf_clean(ticker_id, **kwargs):
+
     for sfx in (".TW", ".TWO"):
         try:
             df = yf.download(f"{ticker_id}{sfx}", progress=False, **kwargs)
