@@ -60,7 +60,7 @@ def load_all_tw_stocks_info():
     if "tw_meta_db" in st.session_state and len(st.session_state["tw_meta_db"]) > 100:
         return st.session_state["tw_meta_db"]
     info_map = {}
-  for url, is_tse in [("https://twse.com.tw", True), ("https://tpex.org.tw", False)]:
+    for url, is_tse in [("https://twse.com.tw", True), ("https://tpex.org.tw", False)]:
         try:
             res = requests.get(url, headers=BROWSER_HEADERS, timeout=10, verify=False)
             if res.status_code == 200:
