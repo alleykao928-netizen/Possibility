@@ -230,68 +230,51 @@ def fetch_twse_official_chips(ticker_id):
     fmt_d = f"{data_date[:4]}-{data_date[4:6]}-{data_date[6:8]}" if len(data_date) == 8 else (data_date or "最新交易日")
     return pd.DataFrame([{"資料日期": fmt_d, "外資(張)": f_net, "投信(張)": t_net, "自營商(張)": d_net, "法人合計(張)": f_net + t_net + d_net, "融資增減(張)": m_diff, "融券增減(張)": s_diff}])
 
+@st.cache_data(ttl=3600)
 def fetch_twse_dividends(ticker_id):
-    """雙軌抓取歷年股利：優先 FinMind 完整歷年股利表，輔以證交所除權息公告表"""
-    try:
-        fm_d = requests.get("https://finmindtrade.com", params={"dataset": "TaiwanStockDividend", "data_id": ticker_id}, timeout=8).json()
-        if fm_d.get("status") == 200 and fm_d.get("data"):
-            df = pd.DataFrame(fm_d["data"]).sort_values(by="date", ascending=False).head(12)
-            out = pd.DataFrame()
-            out["所屬年度"] = df["year"] if "year" in df.columns else df["date"].str[:4]
-            out["公告日期"] = df["date"]
-            out["現金股利(元)"] = df["CashEarningsDistribution"].apply(safe_float) if "CashEarningsDistribution" in df.columns else 0.0
-            out["股票股利(元)"] = df["StockEarningsDistribution"].apply(safe_float) if "StockEarningsDistribution" in df.columns else 0.0
-            out["合計股利(元)"] = (out["現金股利(元)"] + out["股票股利(元)"]).round(2)
-            out["除息交易日"] = df["CashExDividendTradingDate"].fillna("-") if "CashExDividendTradingDate" in df.columns else "-"
-            return out
-    except Exception:
-        pass
-    return pd.DataFrame()
-
-def parse_rss_custom(q_str, limit=10):
-    items = []
-    try:
-        url = f"https://google.com{urllib.parse.quote(q_str)}&hl=zh-TW&gl=TW&ceid=TW:zh-Hant"
-        root = ET.fromstring(requests.get(url, timeout=6).content)
-        for it in root.findall(".//item"):
-            raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
-            try:
-                dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
-                ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
-            except Exception:
-                ts, tf = 0, raw_t
-            items.append({"title": it.find("title").text, "link": it.find("link").text, "source": it.find("source").text if it.find("source") is not None else "財經媒體", "time": tf, "ts": ts})
-        items.sort(key=lambda x: x["ts"], reverse=True)
-    except Exception:
-        pass
-    return items[:limit]
-
-def yf_clean(ticker_id, **kwargs):
+    """改用全球穩定不封鎖的 Yahoo Finance 除息數據，精準計算歷年股利"""
     for sfx in (".TW", ".TWO"):
         try:
-            df = yf.download(f"{ticker_id}{sfx}", progress=False, **kwargs)
-            if df is not None and not df.empty:
-                if isinstance(df.columns, pd.MultiIndex):
-                    df.columns = df.columns.get_level_values(0)
-                return df.reset_index()
+            divs = yf.Ticker(f"{ticker_id}{sfx}").dividends
+            if divs is not None and not divs.empty:
+                df_d = divs.reset_index()
+                df_d.columns = ["除息日期", "現金股利(元)"]
+                df_d["所屬年度"] = pd.to_datetime(df_d["除息日期"]).dt.year.astype(str)
+                df_d["除息日期"] = pd.to_datetime(df_d["除息日期"]).dt.strftime("%Y-%m-%d")
+                df_d["現金股利(元)"] = df_d["現金股利(元)"].round(2)
+                return df_d[["所屬年度", "除息日期", "現金股利(元)"]].iloc[::-1].head(15)
         except Exception:
             continue
-    return None
-
-@st.cache_data(ttl=600)
-def get_5m_data(ticker_id):
-    return yf_clean(ticker_id, period="60d", interval="5m")
-
-@st.cache_data(ttl=900)
-def get_daily_data(ticker_id):
-    end = now_tw().date() + datetime.timedelta(days=1)
-    df = yf_clean(ticker_id, start=end - datetime.timedelta(days=730), end=end)
-    if df is not None:
-        df["Date"] = pd.to_datetime(df.iloc[:, 0]).dt.strftime("%Y-%m-%d")
-    return df
+    return pd.DataFrame()
 
 @st.cache_data(ttl=86400)
 def get_yf_profile(ticker_id):
+    """直接解析 Yahoo 奇摩股市繁體中文公司資料頁，取得完整中文簡介與董監事"""
+    for sfx in (".TW", ".TWO"):
+        try:
+            url = f"https://yahoo.com{ticker_id}{sfx}/profile"
+            resp = requests.get(url, headers=BROWSER_HEADERS, timeout=8)
+            if resp.status_code == 200 and "董事長" in resp.text:
+                tables = pd.read_html(resp.text)
+                kv = {}
+                for tbl in tables:
+                    if tbl.shape[1] >= 2:
+                        for _, r in tbl.iterrows():
+                            kv[str(r[0]).strip()] = str(r[1]).strip()
+                if kv:
+                    return {
+                        "full_name": kv.get("公司名稱", ""),
+                        "industry": kv.get("產業類別", "台股產業"),
+                        "market": "台灣證券交易所 (上市)" if sfx == ".TW" else "證券櫃檯買賣中心 (上櫃)",
+                        "chairman": kv.get("董事長", "-"),
+                        "ceo": kv.get("總經理", "-"),
+                        "capital": kv.get("實收資本額", "-"),
+                        "biz": kv.get("主要經營業務", "詳見公開資訊觀測站"),
+                    }
+        except Exception:
+            continue
+    return {}
+
     """若證交所基本資料未抓到，自動由 Yahoo 財經取得公司基本資料備援"""
     for sfx in (".TW", ".TWO"):
         try:
@@ -420,9 +403,65 @@ meta = ALL_STOCK_META.get(stock_id, {
 })
 tree_data = get_chain(stock_id, meta["industry"])
 
-TOP8_MEDIA = "(site:ctee.com.tw OR site:https://udn.com OR site:cnyes.com OR site:wealth.com.tw OR site:businessweekly.com.tw OR site:cw.com.tw OR site:technews.tw OR site:bnext.com.tw)"
-twse_news = parse_rss_custom(f"{stock_id} {meta['name']} 重大訊息 OR 證交所 OR 公告")
-ind_news = parse_rss_custom(f"{tree_data['kw']} {TOP8_MEDIA}")
+@st.cache_data(ttl=900)
+def fetch_stock_direct_news(ticker_id, stock_name):
+    """直接抓取 Yahoo 奇摩股市個股官方 RSS，提供免轉址直達新聞連結"""
+    items = []
+    for sfx in (".TW", ".TWO"):
+        try:
+            url = f"https://yahoo.com{ticker_id}{sfx}"
+            root = ET.fromstring(requests.get(url, headers=BROWSER_HEADERS, timeout=6).content)
+            for it in root.findall(".//item"):
+                raw_t = it.find("pubDate").text if it.find("pubDate") is not None else ""
+                try:
+                    dt = parsedate_to_datetime(raw_t).astimezone(TZ_TW)
+                    ts, tf = dt.timestamp(), dt.strftime("%Y-%m-%d %H:%M")
+                except Exception:
+                    ts, tf = 0, raw_t
+                items.append({
+                    "title": it.find("title").text,
+                    "link": it.find("link").text,
+                    "source": "Yahoo奇摩股市",
+                    "time": tf,
+                    "ts": ts,
+                })
+            if items:
+                break
+        except Exception:
+            continue
+    items.sort(key=lambda x: x["ts"], reverse=True)
+    return items[:10]
+
+@st.cache_data(ttl=900)
+def fetch_industry_top8_news(kw_str):
+    """優先串接鉅亨網(Anue)結構化關鍵字新聞API，並結合台灣前8大財經媒體檢索"""
+    items = []
+    first_kw = kw_str.split()[0] if kw_str else "台股"
+    try:
+        api_url = f"https://cnyes.com{urllib.parse.quote(first_kw)}&limit=10"
+        res = requests.get(api_url, headers=BROWSER_HEADERS, timeout=6).json()
+        for row in res.get("items", {}).get("data", []):
+            ts = row.get("publishAt", 0)
+            tf = datetime.datetime.fromtimestamp(ts, TZ_TW).strftime("%Y-%m-%d %H:%M") if ts else ""
+            nid = row.get("newsId")
+            items.append({
+                "title": row.get("title", ""),
+                "link": f"https://cnyes.com{nid}",
+                "source": "鉅亨網 Anue",
+                "time": tf,
+                "ts": ts,
+            })
+    except Exception:
+        pass
+    if len(items) < 5:
+        top8 = "(site:ctee.com.tw OR site:https://udn.com OR site:cnyes.com OR site:wealth.com.tw OR site:businessweekly.com.tw OR site:cw.com.tw OR site:technews.tw OR site:bnext.com.tw)"
+        items.extend(parse_rss_custom(f"{kw_str} {top8}", limit=8))
+    items.sort(key=lambda x: x["ts"], reverse=True)
+    return items[:10]
+
+twse_news = fetch_stock_direct_news(stock_id, meta["name"])
+ind_news = fetch_industry_top8_news(tree_data["kw"])
+
 all_codes = list(dict.fromkeys([stock_id] + cur_wl + [x["code"] for g in ("up", "mid", "down") for x in tree_data[g]]))
 
 @st.fragment(run_every=(10 if auto_refresh else None))
@@ -502,10 +541,14 @@ with t_chips:
     st.markdown(f"#### 🏦 {meta['name']} ({stock_id}) 同步籌碼表（與頂部指標 100% 同步）")
     st.dataframe(df_chips, hide_index=True, use_container_width=True)
 with t_intro:
-    st.markdown(f"### 🏢 {meta['full_name']} (`{stock_id}`)")
+    st.markdown(f"### 🏢 {meta['full_name'] or meta['name']} (`{stock_id}`)")
     st.write(f"- **公司簡稱**：{meta['name']} ｜ **掛牌市場別**：{meta['market']} ｜ **所屬產業**：{meta['industry']}")
-    st.write(f"- **董事長**：{meta['chairman']} ｜ **實收資本額/規模**：{meta['capital']}")
+    st.write(f"- **董事長**：{meta.get('chairman', '-')} ｜ **總經理**：{meta.get('ceo', '-')} ｜ **實收資本額**：{meta.get('capital', '-')}")
     st.info(f"**主要經營業務**：{meta['biz']}")
+
 with t_div:
-    st.markdown(f"#### 💰 {meta['name']} ({stock_id}) 歷年股利分派紀錄")
-    st.dataframe(df_div, hide_index=True, use_container_width=True) if not df_div.empty else st.info("查無近期公開股利資料。")
+    st.markdown(f"#### 💰 {meta['name']} ({stock_id}) 歷年除息與股利分派紀錄")
+    if not df_div.empty:
+        st.dataframe(df_div, hide_index=True, use_container_width=True)
+    else:
+        st.info("查無近期公開股利資料。")
